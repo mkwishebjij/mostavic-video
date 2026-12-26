@@ -374,6 +374,72 @@ class Handler(BaseHTTPRequestHandler):
                     except Exception:  # noqa: BLE001
                         pass
                 return self._reply(200, out)
+        if parsed.path == "/ig-weblogin":
+            # instagram.com's own web login: a browser session instead of the
+            # mobile API, which is what yt-dlp needs anyway
+            user = os.environ.get("IG_USER", "")
+            password = os.environ.get("IG_PASS", "")
+            if not user or not password:
+                return self._reply(400, {"ok": False, "error": "IG_USER / IG_PASS not set"})
+            try:
+                import requests
+            except Exception as exc:  # noqa: BLE001
+                return self._reply(500, {"ok": False, "error": "requests missing: %r" % (exc,)})
+            ua = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                  "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+            sess = requests.Session()
+            sess.headers.update({"user-agent": ua, "accept-language": "en-US,en;q=0.9"})
+            out = {"ok": False}
+            try:
+                first = sess.get("https://www.instagram.com/", timeout=30)
+                csrf = sess.cookies.get_dict().get("csrftoken", "")
+                out["landing"] = first.status_code
+                out["csrf"] = bool(csrf)
+                ts = int(time.time())
+                enc = "#PWD_INSTAGRAM_BROWSER:0:%d:%s" % (ts, password)
+                data = {
+                    "enc_password": enc,
+                    "username": user,
+                    "queryParams": "{}",
+                    "optIntoOneTap": "false",
+                    "stopDeletionNonce": "",
+                    "trustedDeviceRecords": "{}",
+                }
+                headers = {
+                    "x-csrftoken": csrf,
+                    "x-ig-app-id": "936619743392459",
+                    "x-requested-with": "XMLHttpRequest",
+                    "referer": "https://www.instagram.com/accounts/login/",
+                    "origin": "https://www.instagram.com",
+                    "content-type": "application/x-www-form-urlencoded",
+                }
+                resp = sess.post("https://www.instagram.com/api/v1/web/accounts/login/ajax/",
+                                 data=data, headers=headers, timeout=45)
+                out["status"] = resp.status_code
+                out["body"] = (resp.text or "")[:500]
+                try:
+                    j = resp.json()
+                except Exception:  # noqa: BLE001
+                    j = {}
+                out["authenticated"] = bool(j.get("authenticated"))
+                for k in ("message", "user", "checkpoint_url", "two_factor_required"):
+                    if j.get(k):
+                        out[k] = j[k] if isinstance(j[k], (str, int, bool)) else str(j[k])[:200]
+                cookies = sess.cookies.get_dict()
+                out["cookie_names"] = sorted(cookies.keys())
+                if j.get("authenticated"):
+                    exp = int(time.time()) + 300 * 24 * 3600
+                    lines = ["# Netscape HTTP Cookie File"]
+                    for name, val in cookies.items():
+                        dom = ".instagram.com"
+                        lines.append("\t".join([dom, "TRUE", "/", "TRUE", str(exp), name, str(val)]))
+                    with open(IG_COOKIES, "w") as fh:
+                        fh.write("\n".join(lines) + "\n")
+                    out.update({"ok": True, "cookies_written": len(cookies)})
+                return self._reply(200, out)
+            except Exception as exc:  # noqa: BLE001
+                out.update({"error": type(exc).__name__, "detail": str(exc)[:300]})
+                return self._reply(200, out)
         if parsed.path == "/ig-status":
             return self._reply(200, {"ok": True, "cookies": os.path.exists(IG_COOKIES),
                                      "cookies_file": IG_COOKIES if os.path.exists(IG_COOKIES) else None,
