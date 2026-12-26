@@ -35,6 +35,70 @@ COOKIES_FILE = "/etc/secrets/instagram_cookies.txt"
 IG_COOKIES = "/tmp/ig_cookies.txt"  # written by /ig-login when the session works
 # where the durable copy of the cookies lives (the Worker's KV), so a restart
 # of this box does not lose the session
+VT_KEY = os.environ.get("VT_KEY", "")
+VT_LIMIT_MINUTE = 4
+VT_LIMIT_DAY = 500
+_vt_state = {"minute": [], "day": "", "day_count": 0, "cooldown_until": 0.0}
+
+
+def _vt_budget():
+    """True when a VirusTotal call is allowed right now."""
+    import datetime as _dt
+
+    today = _dt.date.today().isoformat()
+    if _vt_state["day"] != today:
+        _vt_state["day"] = today
+        _vt_state["day_count"] = 0
+        _vt_state["minute"] = []
+        _vt_state["cooldown_until"] = 0.0
+    now = time.time()
+    if now < _vt_state["cooldown_until"]:
+        return False, "minute"
+    _vt_state["minute"] = [t for t in _vt_state["minute"] if now - t < 60]
+    if len(_vt_state["minute"]) >= VT_LIMIT_MINUTE:
+        return False, "minute"
+    if _vt_state["day_count"] >= VT_LIMIT_DAY:
+        return False, "day"
+    return True, ""
+
+
+def _vt_spend():
+    _vt_state["minute"].append(time.time())
+    _vt_state["day_count"] += 1
+
+
+def virustotal_report(target):
+    """(stats, note). note says why there is no verdict: quota, no report, error."""
+    import base64 as _b64
+
+    if not VT_KEY:
+        return None, "no-key"
+    allowed, why = _vt_budget()
+    if not allowed:
+        return None, "quota-" + why
+    url_id = _b64.urlsafe_b64encode(target.encode()).decode().strip("=")
+    try:
+        req = urllib.request.Request(
+            "https://www.virustotal.com/api/v3/urls/" + url_id,
+            headers={"x-apikey": VT_KEY, "accept": "application/json"},
+        )
+        _vt_spend()
+        with urllib.request.urlopen(req, timeout=12) as resp:
+            data = json.loads(resp.read().decode("utf-8", "replace"))
+        stats = ((data.get("data") or {}).get("attributes") or {}).get("last_analysis_stats") or {}
+        if stats:
+            return stats, ""
+        return None, "no-report"
+    except Exception as exc:  # noqa: BLE001
+        code = getattr(exc, "code", None)
+        if code == 429:
+            _vt_state["cooldown_until"] = time.time() + 60
+            return None, "quota-minute"
+        if code == 404:
+            return None, "no-report"
+        return None, "error:" + type(exc).__name__
+
+
 WORKER_URL = os.environ.get("IG_STORE_URL", "https://mostavic-store.mostafatamer123kj.workers.dev").rstrip("/")
 
 
@@ -467,6 +531,15 @@ class Handler(BaseHTTPRequestHandler):
             if not host:
                 return self._reply(200, {"ok": False, "error": "bad_url"})
 
+            vt_stats, vt_note = virustotal_report(target)
+            out["virustotal"] = {"used": bool(vt_stats), "note": vt_note}
+            if vt_stats:
+                out["virustotal"]["malicious"] = int(vt_stats.get("malicious") or 0)
+                out["virustotal"]["suspicious"] = int(vt_stats.get("suspicious") or 0)
+                out["virustotal"]["harmless"] = int(vt_stats.get("harmless") or 0)
+                out["virustotal"]["undetected"] = int(vt_stats.get("undetected") or 0)
+                out["checked"].append("VirusTotal (70+ engines)")
+
             def doh(endpoint, name):
                 try:
                     req = urllib.request.Request(
@@ -577,9 +650,18 @@ class Handler(BaseHTTPRequestHandler):
                 if isinstance(cf2.get("answers"), list) and "0.0.0.0" in cf2["answers"]:
                     blocked.append("Cloudflare (redirect destination)")
 
-            if blocked:
+            vt_mal = int((out.get("virustotal") or {}).get("malicious") or 0)
+            vt_sus = int((out.get("virustotal") or {}).get("suspicious") or 0)
+            vt_total = vt_mal + vt_sus + int((out.get("virustotal") or {}).get("harmless") or 0) + int((out.get("virustotal") or {}).get("undetected") or 0)
+            if vt_mal > 0:
+                out["verdict"] = "danger"
+                out["reasons"] = ["فيروسوتوتال: %d محرك من %d قال إنه ضار" % (vt_mal, vt_total)] + blocked + shape
+            elif blocked:
                 out["verdict"] = "danger"
                 out["reasons"] = blocked + shape
+            elif vt_sus > 0:
+                out["verdict"] = "suspicious"
+                out["reasons"] = ["فيروسوتوتال: %d محرك شايفه مشبوه" % vt_sus] + piracy + shape
             elif piracy:
                 out["verdict"] = "risky"
                 out["reasons"] = ["موقع تحميل/ريباك — احتمال فيروسات عالي"] + piracy + shape
