@@ -273,6 +273,33 @@ class Handler(BaseHTTPRequestHandler):
         if parsed.path == "/health":
             return self._reply(200, {"ok": True, "ytdlp": bool(shutil.which("yt-dlp")), "ffmpeg": ffmpeg_bin()})
         params = parse_qs(parsed.query)
+        if parsed.path == "/probe/ig":
+            # which public routes can reach an Instagram reel without a session?
+            code = (params.get("code") or [""])[0]
+            out = {"code": code, "routes": []}
+            mobile = ("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) "
+                      "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1")
+            desktop = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                       "(KHTML, like Gecko) Chrome/122.0 Safari/537.36")
+            tries = [
+                ("embed desktop", "https://www.instagram.com/reel/%s/embed/captioned/" % code, desktop, None),
+                ("embed mobile", "https://www.instagram.com/reel/%s/embed/captioned/" % code, mobile, None),
+                ("oembed graph", "https://graph.facebook.com/v19.0/instagram_oembed?url=https://www.instagram.com/reel/%s/" % code, desktop, None),
+                ("api v1 media", "https://i.instagram.com/api/v1/media/%s/info/" % code, mobile, {"x-ig-app-id": "936619743392459"}),
+            ]
+            for name, target, ua, headers in tries:
+                try:
+                    req = urllib.request.Request(target, headers={"user-agent": ua, **(headers or {})})
+                    with urllib.request.urlopen(req, timeout=25) as resp:
+                        status = resp.status
+                        body = resp.read().decode("utf-8", "replace")
+                    mp4 = re.findall(r"https://[^\s\"']+\.mp4[^\s\"']*", body)
+                    out["routes"].append({"route": name, "status": status, "len": len(body),
+                                          "mp4": mp4[0][:100] if mp4 else None,
+                                          "head": body[:90].replace("\n", " ")})
+                except Exception as exc:  # noqa: BLE001
+                    out["routes"].append({"route": name, "error": repr(exc)[:120]})
+            return self._reply(200, out)
         if parsed.path == "/file":
             # hand the file to the caller instead of uploading it: the Worker can
             # reach Telegram, this box cannot upload large bodies reliably
