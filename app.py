@@ -31,6 +31,7 @@ BOT_TOKEN = os.environ.get("BOT_TOKEN", "")
 PORT = int(os.environ.get("PORT", "10000"))
 
 MAX_SECONDS = 180
+COOKIES_FILE = "/etc/secrets/instagram_cookies.txt"
 MAX_BYTES = 48 * 1024 * 1024  # Telegram bot upload ceiling is 50 MB
 CAPTION = "\u2726 <b>powered by @Mostavicbot</b> \u2726"
 
@@ -123,8 +124,12 @@ def download(url, tmp):
         "-f", "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/b",
         "--merge-output-format", "mp4",
         "-o", out_tpl,
-        url,
     ]
+    # a logged-in session, when one is present, unlocks Instagram and helps
+    # TikTok; the file is a Render Secret File and never leaves the box
+    if os.path.exists(COOKIES_FILE):
+        cmd += ["--cookies", COOKIES_FILE]
+    cmd.append(url)
     res = run(cmd, MAX_SECONDS * 3)
     if res.returncode != 0:
         return None, (res.stderr or res.stdout or "yt-dlp failed").strip()[-300:]
