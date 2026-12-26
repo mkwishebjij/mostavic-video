@@ -17,6 +17,7 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 import tempfile
 import urllib.request
 import uuid
@@ -192,6 +193,48 @@ def send_to_telegram(chat_id, path, caption):
         return json.loads(resp.read().decode())
 
 
+def run_job(url, chat):
+    """Download, burn the signature and send the video. Returns a reply."""
+    tmp = tempfile.mkdtemp(prefix="mostavic-")
+    try:
+        src = None
+        err = None
+        if re.search(r"\.(mp4|mov|webm|m4v)(\?|$)", url, re.I):
+            src, err = direct_download(url, os.path.join(tmp, "direct.mp4"))
+        else:
+            src, err = download(url, tmp)
+            if not src:
+                # a CDN link with no extension in the path still works
+                src, direct_err = direct_download(url, os.path.join(tmp, "direct.mp4"))
+                if not src:
+                    err = "%s | direct: %s" % (err, direct_err)
+        if not src:
+            return {"status": 422, "body": {"ok": False, "stage": "download", "error": err}}
+
+        info = probe(src)
+        duration = float((info.get("format") or {}).get("duration") or 0)
+        if duration > MAX_SECONDS:
+            return {"status": 422, "body": {"ok": False, "stage": "limit", "error": "video longer than %ds" % MAX_SECONDS}}
+        if os.path.getsize(src) > MAX_BYTES:
+            return {"status": 422, "body": {"ok": False, "stage": "limit", "error": "file larger than 48 MB"}}
+
+        burned, err = burn(src, tmp)
+        if not burned:
+            return {"status": 500, "body": {"ok": False, "stage": "burn", "error": err}}
+
+        sent = send_to_telegram(chat, burned, CAPTION)
+        size = os.path.getsize(burned)
+        log("sent %s bytes to %s" % (size, chat))
+        return {"status": 200, "body": {"ok": True, "bytes": size, "duration": duration,
+                                 "file_id": ((sent.get("result") or {}).get("video") or {}).get("file_id")}}
+    except subprocess.TimeoutExpired:
+        return {"status": 504, "body": {"ok": False, "stage": "timeout", "error": "took too long"}}
+    except Exception as exc:  # noqa: BLE001 - the caller wants the reason
+        return {"status": 500, "body": {"ok": False, "stage": "server", "error": str(exc)[-300:]}}
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -217,45 +260,14 @@ class Handler(BaseHTTPRequestHandler):
             return self._reply(400, {"ok": False, "error": "url and chat are required"})
         if not BOT_TOKEN:
             return self._reply(500, {"ok": False, "error": "BOT_TOKEN missing"})
+        # detached: answer at once and finish in the background, so a caller that
+        # cannot wait (a Cloudflare Worker) still gets its video
+        if (params.get("detached") or [""])[0] == "1":
+            threading.Thread(target=run_job, args=(url, chat), daemon=True).start()
+            return self._reply(202, {"ok": True, "queued": True})
+        result = run_job(url, chat)
+        return self._reply(result["status"], result["body"])
 
-        tmp = tempfile.mkdtemp(prefix="mostavic-")
-        try:
-            src = None
-            err = None
-            if re.search(r"\.(mp4|mov|webm|m4v)(\?|$)", url, re.I):
-                src, err = direct_download(url, os.path.join(tmp, "direct.mp4"))
-            else:
-                src, err = download(url, tmp)
-                if not src:
-                    # a CDN link with no extension in the path still works
-                    src, direct_err = direct_download(url, os.path.join(tmp, "direct.mp4"))
-                    if not src:
-                        err = "%s | direct: %s" % (err, direct_err)
-            if not src:
-                return self._reply(422, {"ok": False, "stage": "download", "error": err})
-
-            info = probe(src)
-            duration = float((info.get("format") or {}).get("duration") or 0)
-            if duration > MAX_SECONDS:
-                return self._reply(422, {"ok": False, "stage": "limit", "error": "video longer than %ds" % MAX_SECONDS})
-            if os.path.getsize(src) > MAX_BYTES:
-                return self._reply(422, {"ok": False, "stage": "limit", "error": "file larger than 48 MB"})
-
-            burned, err = burn(src, tmp)
-            if not burned:
-                return self._reply(500, {"ok": False, "stage": "burn", "error": err})
-
-            sent = send_to_telegram(chat, burned, CAPTION)
-            size = os.path.getsize(burned)
-            log("sent %s bytes to %s" % (size, chat))
-            return self._reply(200, {"ok": True, "bytes": size, "duration": duration,
-                                     "file_id": ((sent.get("result") or {}).get("video") or {}).get("file_id")})
-        except subprocess.TimeoutExpired:
-            return self._reply(504, {"ok": False, "stage": "timeout", "error": "took too long"})
-        except Exception as exc:  # noqa: BLE001 - the caller wants the reason
-            return self._reply(500, {"ok": False, "stage": "server", "error": str(exc)[-300:]})
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
 
     def do_POST(self):
         return self.do_GET()
