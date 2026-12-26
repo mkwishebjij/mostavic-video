@@ -449,6 +449,74 @@ class Handler(BaseHTTPRequestHandler):
                     except Exception:  # noqa: BLE001
                         pass
                 return self._reply(200, out)
+        if parsed.path == "/sticker":
+            # image -> static WebP sticker, video -> WebM/VP9 video sticker,
+            # inside Telegram's published limits: 512 px, 3 s, 256 KB
+            key = (params.get("key") or [""])[0] or self.headers.get("x-api-key", "")
+            if API_KEY and key != API_KEY:
+                return self._reply(403, {"ok": False, "error": "forbidden"})
+            kind = (params.get("kind") or ["image"])[0]
+            try:
+                length = int(self.headers.get("content-length") or 0)
+            except Exception:  # noqa: BLE001
+                length = 0
+            if not length:
+                return self._reply(400, {"ok": False, "error": "empty body"})
+            tmp = tempfile.mkdtemp(prefix="mostavic-sticker-")
+            src = os.path.join(tmp, "in.bin")
+            with open(src, "wb") as fh:
+                remaining = length
+                while remaining > 0:
+                    chunk = self.rfile.read(min(65536, remaining))
+                    if not chunk:
+                        break
+                    fh.write(chunk)
+                    remaining -= len(chunk)
+            ff = ffmpeg_bin()
+            out_name = "sticker.webm" if kind == "video" else "sticker.webp"
+            out_path = os.path.join(tmp, out_name)
+            pad = "scale=512:512:force_original_aspect_ratio=decrease,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=0x00000000"
+            attempts = []
+            if kind == "video":
+                for br in ("700k", "450k", "300k", "200k"):
+                    cmd = [ff, "-y", "-t", "3", "-i", src, "-vf", pad, "-c:v", "libvpx-vp9",
+                           "-b:v", br, "-deadline", "good", "-cpu-used", "2", "-an", "-t", "3", out_path]
+                    res = run(cmd, 120)
+                    attempts.append({"bitrate": br, "rc": res.returncode, "err": (res.stderr or "").strip()[-160:]})
+                    if res.returncode == 0 and os.path.exists(out_path) and os.path.getsize(out_path) <= 256 * 1024:
+                        break
+                    if os.path.exists(out_path):
+                        os.remove(out_path)
+            else:
+                for q in ("85", "70", "55", "40"):
+                    cmd = [ff, "-y", "-i", src, "-vf", pad, "-c:v", "libwebp", "-quality", q,
+                           "-frames:v", "1", "-f", "webp", out_path]
+                    res = run(cmd, 90)
+                    attempts.append({"quality": q, "rc": res.returncode, "err": (res.stderr or "").strip()[-160:]})
+                    if res.returncode == 0 and os.path.exists(out_path) and os.path.getsize(out_path) <= 512 * 1024:
+                        break
+                    if os.path.exists(out_path):
+                        os.remove(out_path)
+            if not os.path.exists(out_path):
+                payload = json.dumps({"ok": False, "error": "convert failed", "attempts": attempts[-2:]}).encode()
+                shutil.rmtree(tmp, ignore_errors=True)
+                self.send_response(200)
+                self.send_header("content-type", "application/json")
+                self.send_header("content-length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+                return
+            size = os.path.getsize(out_path)
+            with open(out_path, "rb") as fh:
+                data = fh.read()
+            shutil.rmtree(tmp, ignore_errors=True)
+            self.send_response(200)
+            self.send_header("content-type", "video/webm" if kind == "video" else "image/webp")
+            self.send_header("content-length", str(size))
+            self.send_header("x-sticker-bytes", str(size))
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if parsed.path == "/probe/adult":
             # technical feasibility only: metadata + a bounded download attempt.
             # No title or any content is returned, only numbers and the error.
