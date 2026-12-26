@@ -51,16 +51,49 @@ def signature_path(tmp):
     return path
 
 
-def probe(path):
-    out = run(
-        ["ffprobe", "-v", "error", "-show_entries", "format=duration,size",
-         "-show_entries", "stream=width,height", "-of", "json", path],
-        30,
-    )
+_FFMPEG = None
+
+
+def ffmpeg_bin():
+    """ffmpeg from PATH, or the static build that imageio-ffmpeg ships.
+
+    The build image here is read-only, so apt-get cannot install ffmpeg; the
+    pip package carries a full static binary (libx264 included) instead.
+    """
+    global _FFMPEG
+    if _FFMPEG:
+        return _FFMPEG
+    found = shutil.which("ffmpeg")
+    if found:
+        _FFMPEG = found
+        return _FFMPEG
     try:
-        return json.loads(out.stdout or "{}")
-    except Exception:
-        return {}
+        import imageio_ffmpeg
+
+        _FFMPEG = imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception:  # noqa: BLE001 - the caller reports the failure
+        _FFMPEG = "ffmpeg"
+    return _FFMPEG
+
+
+def probe(path):
+    """Duration and size of a file, read from ffmpeg itself (no ffprobe)."""
+    res = run([ffmpeg_bin(), "-hide_banner", "-i", path], 60)
+    text = (res.stderr or "") + (res.stdout or "")
+    duration = 0.0
+    match = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", text)
+    if match:
+        duration = int(match.group(1)) * 3600 + int(match.group(2)) * 60 + float(match.group(3))
+    width = 0
+    height = 0
+    match = re.search(r"Video:.*?,\s*(\d{2,5})x(\d{2,5})", text)
+    if match:
+        width, height = int(match.group(1)), int(match.group(2))
+    size = os.path.getsize(path) if os.path.exists(path) else 0
+    return {
+        "format": {"duration": duration, "size": size},
+        "streams": [{"width": width, "height": height}],
+    }
 
 
 def direct_download(url, dest):
@@ -116,7 +149,7 @@ def burn(src, tmp):
         max(28, int(width * 0.042)),
     )
     res = run(
-        ["ffmpeg", "-y", "-loglevel", "error", "-i", src, "-i", sig,
+        [ffmpeg_bin(), "-y", "-loglevel", "error", "-i", src, "-i", sig,
          "-filter_complex", filt, "-c:v", "libx264", "-preset", "veryfast",
          "-crf", "24", "-c:a", "copy", out],
         MAX_SECONDS * 4,
@@ -164,7 +197,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         parsed = urlparse(self.path)
         if parsed.path == "/health":
-            return self._reply(200, {"ok": True, "ytdlp": bool(shutil.which("yt-dlp")), "ffmpeg": bool(shutil.which("ffmpeg"))})
+            return self._reply(200, {"ok": True, "ytdlp": bool(shutil.which("yt-dlp")), "ffmpeg": ffmpeg_bin()})
         params = parse_qs(parsed.query)
         url = (params.get("url") or [""])[0]
         chat = (params.get("chat") or [""])[0]
