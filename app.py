@@ -30,7 +30,7 @@ API_KEY = os.environ.get("API_KEY", "") or os.environ.get("BOT_TOKEN", "")
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "")
 PORT = int(os.environ.get("PORT", "10000"))
 
-MAX_SECONDS = 180
+MAX_SECONDS = 600  # 10 minutes
 COOKIES_FILE = "/etc/secrets/instagram_cookies.txt"
 IG_COOKIES = "/tmp/ig_cookies.txt"  # written by /ig-login when the session works
 # where the durable copy of the cookies lives (the Worker's KV), so a restart
@@ -98,7 +98,7 @@ def ensure_ig_cookies():
     except Exception:  # noqa: BLE001
         return False
 
-MAX_BYTES = 48 * 1024 * 1024  # Telegram bot upload ceiling is 50 MB
+MAX_BYTES = 49 * 1024 * 1024  # Telegram bot upload ceiling is 50 MB
 CAPTION = "\u2726 <b>powered by @Mostavicbot</b> \u2726"
 
 # the signature strip (star + Quicksand + letter spacing + soft halo), inlined so
