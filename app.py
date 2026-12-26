@@ -19,6 +19,7 @@ import shutil
 import subprocess
 import threading
 import tempfile
+import time
 import urllib.request
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -271,6 +272,17 @@ class Handler(BaseHTTPRequestHandler):
         if parsed.path == "/health":
             return self._reply(200, {"ok": True, "ytdlp": bool(shutil.which("yt-dlp")), "ffmpeg": ffmpeg_bin()})
         params = parse_qs(parsed.query)
+        if (params.get("probe") or [""])[0] == "tg":
+            started = time.time()
+            try:
+                with urllib.request.urlopen(
+                    "https://api.telegram.org/bot%s/getMe" % BOT_TOKEN, timeout=30
+                ) as resp:
+                    body = resp.read().decode()[:200]
+                return self._reply(200, {"ok": True, "ms": int((time.time() - started) * 1000), "body": body})
+            except Exception as exc:  # noqa: BLE001 - this probe reports the failure
+                return self._reply(200, {"ok": False, "ms": int((time.time() - started) * 1000),
+                                         "error": repr(exc)[:300]})
         url = (params.get("url") or [""])[0]
         chat = (params.get("chat") or [""])[0]
         key = (params.get("key") or [""])[0] or self.headers.get("x-api-key", "")
