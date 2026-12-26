@@ -273,6 +273,39 @@ class Handler(BaseHTTPRequestHandler):
         if parsed.path == "/health":
             return self._reply(200, {"ok": True, "ytdlp": bool(shutil.which("yt-dlp")), "ffmpeg": ffmpeg_bin()})
         params = parse_qs(parsed.query)
+        if parsed.path == "/file":
+            # hand the file to the caller instead of uploading it: the Worker can
+            # reach Telegram, this box cannot upload large bodies reliably
+            url = (params.get("url") or [""])[0]
+            key = (params.get("key") or [""])[0] or self.headers.get("x-api-key", "")
+            if API_KEY and key != API_KEY:
+                return self._reply(403, {"ok": False, "error": "forbidden"})
+            if not url:
+                return self._reply(400, {"ok": False, "error": "url is required"})
+            tmp = tempfile.mkdtemp(prefix="mostavic-")
+            try:
+                if re.search(r"\.(mp4|mov|webm|m4v)(\?|$)", url, re.I) or re.search(
+                    r"(tiktokcdn|cdninstagram|fbcdn|akamaized|video\.twimg)", url, re.I
+                ):
+                    src, err = direct_download(url, os.path.join(tmp, "direct.mp4"))
+                else:
+                    src, err = download(url, tmp)
+                if not src:
+                    return self._reply(422, {"ok": False, "stage": "download", "error": err})
+                size = os.path.getsize(src)
+                if size > MAX_BYTES:
+                    return self._reply(422, {"ok": False, "stage": "limit", "error": "file larger than 48 MB"})
+                self.send_response(200)
+                self.send_header("content-type", "video/mp4")
+                self.send_header("content-length", str(size))
+                self.end_headers()
+                with open(src, "rb") as fh:
+                    shutil.copyfileobj(fh, self.wfile)
+                return None
+            except Exception as exc:  # noqa: BLE001
+                return self._reply(500, {"ok": False, "stage": "server", "error": str(exc)[-300:]})
+            finally:
+                shutil.rmtree(tmp, ignore_errors=True)
         if (params.get("probe") or [""])[0] == "tgpost":
             # does a small POST to Telegram work from this box?
             started = time.time()
