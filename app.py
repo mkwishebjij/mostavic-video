@@ -473,6 +473,25 @@ class Handler(BaseHTTPRequestHandler):
                     fh.write(chunk)
                     remaining -= len(chunk)
             ff = ffmpeg_bin()
+            # a coarse skin-tone screen on the source: it catches the obvious
+            # cases only, and it never decides on its own to block a sticker
+            skin_ratio = None
+            try:
+                probe_cmd = [ff, "-v", "error", "-i", src, "-frames:v", "1", "-vf", "scale=64:64",
+                             "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]
+                res_p = subprocess.run(probe_cmd, capture_output=True, timeout=30)
+                raw = res_p.stdout if isinstance(res_p.stdout, (bytes, bytearray)) else None
+                if raw and len(raw) >= 64 * 64 * 3:
+                    hit = 0
+                    total = 64 * 64
+                    for i in range(0, total * 3, 3):
+                        r, g, b = raw[i], raw[i + 1], raw[i + 2]
+                        mx, mn = max(r, g, b), min(r, g, b)
+                        if r > 95 and g > 40 and b > 20 and mx - mn > 15 and abs(r - g) > 15 and r > g and r > b:
+                            hit += 1
+                    skin_ratio = round(hit / float(total), 3)
+            except Exception:  # noqa: BLE001
+                skin_ratio = None
             out_name = "sticker.webm" if kind == "video" else "sticker.webp"
             out_path = os.path.join(tmp, out_name)
             pad = "scale=512:512:force_original_aspect_ratio=decrease,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=0x00000000"
@@ -514,6 +533,10 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("content-type", "video/webm" if kind == "video" else "image/webp")
             self.send_header("content-length", str(size))
             self.send_header("x-sticker-bytes", str(size))
+            if skin_ratio is not None:
+                self.send_header("x-skin-ratio", str(skin_ratio))
+                if skin_ratio >= 0.45:
+                    self.send_header("x-sticker-flag", "skin")
             self.end_headers()
             self.wfile.write(data)
             return
