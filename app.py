@@ -193,13 +193,15 @@ def send_to_telegram(chat_id, path, caption):
         return json.loads(resp.read().decode())
 
 
-def run_job(url, chat):
+def run_job(url, chat, burn_video=False):
     """Download, burn the signature and send the video. Returns a reply."""
     tmp = tempfile.mkdtemp(prefix="mostavic-")
     try:
         src = None
         err = None
-        if re.search(r"\.(mp4|mov|webm|m4v)(\?|$)", url, re.I):
+        if re.search(r"\.(mp4|mov|webm|m4v)(\?|$)", url, re.I) or re.search(
+            r"(tiktokcdn|cdninstagram|fbcdn|akamaized|video\.twimg)", url, re.I
+        ):
             src, err = direct_download(url, os.path.join(tmp, "direct.mp4"))
         else:
             src, err = download(url, tmp)
@@ -218,9 +220,16 @@ def run_job(url, chat):
         if os.path.getsize(src) > MAX_BYTES:
             return {"status": 422, "body": {"ok": False, "stage": "limit", "error": "file larger than 48 MB"}}
 
-        burned, err = burn(src, tmp)
-        if not burned:
-            return {"status": 500, "body": {"ok": False, "stage": "burn", "error": err}}
+        # burning the signature means re-encoding the whole clip, which a tenth
+        # of a CPU cannot do in reasonable time: it is opt-in (burn=1) and the
+        # signature travels in the caption otherwise
+        if burn_video:
+            burned, err = burn(src, tmp)
+            if not burned:
+                return {"status": 500, "body": {"ok": False, "stage": "burn", "error": err}}
+            out_path = burned
+        else:
+            out_path = src
 
         sent = send_to_telegram(chat, burned, CAPTION)
         size = os.path.getsize(burned)
@@ -262,10 +271,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._reply(500, {"ok": False, "error": "BOT_TOKEN missing"})
         # detached: answer at once and finish in the background, so a caller that
         # cannot wait (a Cloudflare Worker) still gets its video
+        burn_video = (params.get("burn") or ["0"])[0] == "1"
         if (params.get("detached") or [""])[0] == "1":
-            threading.Thread(target=run_job, args=(url, chat), daemon=True).start()
+            threading.Thread(target=run_job, args=(url, chat, burn_video), daemon=True).start()
             return self._reply(202, {"ok": True, "queued": True})
-        result = run_job(url, chat)
+        result = run_job(url, chat, burn_video)
         return self._reply(result["status"], result["body"])
 
 
