@@ -33,6 +33,71 @@ PORT = int(os.environ.get("PORT", "10000"))
 MAX_SECONDS = 180
 COOKIES_FILE = "/etc/secrets/instagram_cookies.txt"
 IG_COOKIES = "/tmp/ig_cookies.txt"  # written by /ig-login when the session works
+# where the durable copy of the cookies lives (the Worker's KV), so a restart
+# of this box does not lose the session
+WORKER_URL = os.environ.get("IG_STORE_URL", "https://mostavic-store.mostafatamer123kj.workers.dev").rstrip("/")
+
+
+def write_netscape(raw):
+    """Accept Cookie-Editor JSON, a cookies.txt, or a plain Cookie header."""
+    raw = (raw or "").strip()
+    if not raw:
+        return 0
+    rows = []
+    if raw.startswith("[") or raw.startswith("{"):
+        try:
+            data = json.loads(raw)
+        except Exception:  # noqa: BLE001
+            return 0
+        if isinstance(data, dict):
+            data = data.get("cookies") or []
+        for c in data if isinstance(data, list) else []:
+            name = str(c.get("name") or "")
+            val = str(c.get("value") or "")
+            if not name:
+                continue
+            dom = str(c.get("domain") or ".instagram.com")
+            path = str(c.get("path") or "/")
+            secure = "TRUE" if c.get("secure", True) else "FALSE"
+            exp = c.get("expirationDate") or c.get("expires") or 0
+            try:
+                exp = int(float(exp))
+            except Exception:  # noqa: BLE001
+                exp = 0
+            if exp <= 0:
+                exp = int(time.time()) + 300 * 24 * 3600
+            rows.append("\t".join([dom, "TRUE" if dom.startswith(".") else "FALSE", path, secure, str(exp), name, val]))
+    elif "\t" in raw and ("instagram" in raw.lower()):
+        for line in raw.splitlines():
+            line = line.strip("\r")
+            if not line or line.startswith("#"):
+                continue
+            rows.append(line)
+    elif "sessionid=" in raw:
+        for part in raw.replace("; ", ";").split(";"):
+            if "=" in part:
+                name, val = part.split("=", 1)
+                rows.append("\t".join([".instagram.com", "TRUE", "/", "TRUE",
+                                        str(int(time.time()) + 300 * 24 * 3600), name.strip(), val.strip()]))
+    if not rows:
+        return 0
+    with open(IG_COOKIES, "w") as fh:
+        fh.write("# Netscape HTTP Cookie File\n" + "\n".join(rows) + "\n")
+    return len(rows)
+
+
+def ensure_ig_cookies():
+    """Pull the durable copy from the Worker when this box has none."""
+    if os.path.exists(IG_COOKIES):
+        return True
+    try:
+        req = urllib.request.Request(WORKER_URL + "/igcookies-get", headers={"x-bot-token": BOT_TOKEN})
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            raw = resp.read().decode("utf-8", "replace")
+        return write_netscape(raw) > 0
+    except Exception:  # noqa: BLE001
+        return False
+
 MAX_BYTES = 48 * 1024 * 1024  # Telegram bot upload ceiling is 50 MB
 CAPTION = "\u2726 <b>powered by @Mostavicbot</b> \u2726"
 
@@ -128,6 +193,8 @@ def download(url, tmp):
     ]
     # a logged-in session, when one is present, unlocks Instagram and helps
     # TikTok; the file is a Render Secret File and never leaves the box
+    if "instagram.com" in url:
+        ensure_ig_cookies()
     if os.path.exists(IG_COOKIES):
         cmd += ["--cookies", IG_COOKIES]
     elif os.path.exists(COOKIES_FILE):
@@ -374,6 +441,19 @@ class Handler(BaseHTTPRequestHandler):
                     except Exception:  # noqa: BLE001
                         pass
                 return self._reply(200, out)
+        if parsed.path == "/igcookies-set":
+            key = (params.get("key") or [""])[0] or self.headers.get("x-api-key", "")
+            if API_KEY and key != API_KEY:
+                return self._reply(403, {"ok": False, "error": "forbidden"})
+            try:
+                length = int(self.headers.get("content-length") or 0)
+            except Exception:  # noqa: BLE001
+                length = 0
+            body = self.rfile.read(length).decode("utf-8", "replace") if length else ""
+            count = write_netscape(body)
+            if count:
+                return self._reply(200, {"ok": True, "count": count})
+            return self._reply(200, {"ok": False, "error": "not a cookie file"})
         if parsed.path == "/ig-weblogin":
             # instagram.com's own web login: a browser session instead of the
             # mobile API, which is what yt-dlp needs anyway
