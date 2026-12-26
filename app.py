@@ -449,6 +449,118 @@ class Handler(BaseHTTPRequestHandler):
                     except Exception:  # noqa: BLE001
                         pass
                 return self._reply(200, out)
+        if parsed.path == "/checkurl":
+            # a real verdict from keyless sources: DNS blocklists + domain age +
+            # link shape. It says what it checked and never claims "safe".
+            key = (params.get("key") or [""])[0] or self.headers.get("x-api-key", "")
+            if API_KEY and key != API_KEY:
+                return self._reply(403, {"ok": False, "error": "forbidden"})
+            target = (params.get("url") or [""])[0].strip()
+            if not re.match(r"^https?://[^\s]+$", target or ""):
+                return self._reply(200, {"ok": False, "error": "bad_url"})
+            out = {"ok": True, "url": target, "verdict": "unknown", "reasons": [], "checked": [], "final_url": target}
+            host = ""
+            try:
+                host = (urlparse(target).hostname or "").lower()
+            except Exception:  # noqa: BLE001
+                host = ""
+            if not host:
+                return self._reply(200, {"ok": False, "error": "bad_url"})
+
+            def doh(endpoint, name):
+                try:
+                    req = urllib.request.Request(
+                        endpoint + "?name=" + urllib.parse.quote(name) + "&type=A",
+                        headers={"accept": "application/dns-json"},
+                    )
+                    with urllib.request.urlopen(req, timeout=8) as resp:
+                        data = json.loads(resp.read().decode("utf-8", "replace"))
+                    answers = [a.get("data") for a in (data.get("Answer") or [])]
+                    return {"status": data.get("Status"), "answers": answers}
+                except Exception as exc:  # noqa: BLE001
+                    return {"error": type(exc).__name__}
+
+            blocked = []
+            cf = doh("https://security.cloudflare-dns.com/dns-query", host)
+            out["checked"].append("Cloudflare malware/phishing filter")
+            if isinstance(cf.get("answers"), list) and "0.0.0.0" in cf["answers"]:
+                blocked.append("Cloudflare (malware/phishing)")
+            q9 = doh("https://dns.quad9.net:5053/dns-query", host)
+            out["checked"].append("Quad9 blocklist")
+            if isinstance(q9.get("answers"), list) and "0.0.0.0" in q9["answers"]:
+                blocked.append("Quad9")
+
+            age_days = None
+            root = ".".join(host.split(".")[-2:])
+            for rdap in ("https://rdap.org/domain/" + root,
+                         "https://rdap.verisign.com/com/v1/domain/" + root,
+                         "https://rdap.verisign.com/net/v1/domain/" + root):
+                try:
+                    req = urllib.request.Request(rdap, headers={"user-agent": "MostavicBot/1.0", "accept": "application/rdap+json"})
+                    with urllib.request.urlopen(req, timeout=10) as resp:
+                        info = json.loads(resp.read().decode("utf-8", "replace"))
+                    for ev in info.get("events") or []:
+                        if ev.get("eventAction") == "registration":
+                            import datetime as _dt
+                            stamp = str(ev.get("eventDate") or "")[:19]
+                            born = _dt.datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%S")
+                            age_days = (_dt.datetime.utcnow() - born).days
+                            break
+                    if age_days is not None:
+                        out["checked"].append("domain registration date (RDAP)")
+                        break
+                except Exception:  # noqa: BLE001
+                    continue
+            out["domain_age_days"] = age_days
+
+            shape = []
+            if re.match(r"^\d+\.\d+\.\d+\.\d+$", host):
+                shape.append("عنوان IP بدل اسم موقع")
+            if host.startswith("xn--") or ".xn--" in host:
+                shape.append("حروف مش عربية/لاتينية في الاسم (punycode)")
+            if target.count("@") > 0 and "@" in target.split("//", 1)[-1].split("/")[0]:
+                shape.append("فيه @ في اللينك")
+            if target.startswith("http://"):
+                shape.append("مش مشفر (http)")
+            if len(target) > 200:
+                shape.append("لينك طويل أوي")
+            if re.search(r"(bit\.ly|tinyurl\.com|t\.co|goo\.gl|is\.gd|cutt\.ly|shorturl|rb\.gy|ow\.ly)", host):
+                shape.append("مختصر لينك (بيخفي الموقع الحقيقي)")
+            if re.search(r"\.(zip|mov|tk|ml|ga|cf|gq|top|xyz|click|rest|buzz)$", host):
+                shape.append("امتداد مشهور بالاحتيال")
+            if host.count(".") >= 4:
+                shape.append("سلسلة نطاقات طويلة")
+
+            # follow the redirects, so the verdict is about where it really goes
+            hops = []
+            try:
+                req = urllib.request.Request(target, headers={"user-agent": "Mozilla/5.0 (compatible; MostavicBot/1.0)"})
+                with urllib.request.urlopen(req, timeout=12) as resp:
+                    out["final_url"] = resp.geturl()
+            except Exception as exc:  # noqa: BLE001
+                out["final_url"] = target
+                hops.append(type(exc).__name__)
+            final_host = ""
+            try:
+                final_host = (urlparse(out["final_url"]).hostname or "").lower()
+            except Exception:  # noqa: BLE001
+                final_host = host
+            if final_host and final_host != host:
+                out["checked"].append("redirect destination")
+                cf2 = doh("https://security.cloudflare-dns.com/dns-query", final_host)
+                if isinstance(cf2.get("answers"), list) and "0.0.0.0" in cf2["answers"]:
+                    blocked.append("Cloudflare (redirect destination)")
+
+            if blocked:
+                out["verdict"] = "danger"
+                out["reasons"] = blocked + shape
+            elif (age_days is not None and age_days < 30) or len(shape) >= 2:
+                out["verdict"] = "suspicious"
+                out["reasons"] = shape + (["الموقع جديد (أقل من ٣٠ يوم)"] if age_days is not None and age_days < 30 else [])
+            else:
+                out["verdict"] = "unknown"
+                out["reasons"] = shape
+            return self._reply(200, out)
         if parsed.path == "/sticker":
             # image -> static WebP sticker, video -> WebM/VP9 video sticker,
             # inside Telegram's published limits: 512 px, 3 s, 256 KB
