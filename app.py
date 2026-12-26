@@ -210,6 +210,10 @@ def download(url, tmp):
     for name in os.listdir(tmp):
         if name.startswith("video."):
             return os.path.join(tmp, name), None
+    # yt-dlp skips an over-ceiling file and still exits 0: read its own words
+    err = (res.stderr or "") + (res.stdout or "")
+    if re.search(r"larger than max-filesize|max-filesize", err, re.I):
+        return None, "file larger than %d MB" % (MAX_BYTES // (1024 * 1024))
     return None, "no file"
 
 
