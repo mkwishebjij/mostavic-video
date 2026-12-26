@@ -278,6 +278,31 @@ class Handler(BaseHTTPRequestHandler):
         if parsed.path == "/health":
             return self._reply(200, {"ok": True, "ytdlp": bool(shutil.which("yt-dlp")), "ffmpeg": ffmpeg_bin()})
         params = parse_qs(parsed.query)
+        if parsed.path == "/ig-login":
+            # a logged-in Instagram session, made on the server with instagrapi:
+            # no cookies from the user, and the session is reused once it works
+            user = os.environ.get("IG_USER", "")
+            password = os.environ.get("IG_PASS", "")
+            if not user or not password:
+                return self._reply(400, {"ok": False, "error": "IG_USER / IG_PASS not set"})
+            try:
+                from instagrapi import Client
+            except Exception as exc:  # noqa: BLE001
+                return self._reply(500, {"ok": False, "error": "instagrapi missing: %r" % (exc,)})
+            cl = Client()
+            settings_raw = os.environ.get("IG_SESSION_JSON", "")
+            if settings_raw:
+                try:
+                    cl.set_settings(json.loads(settings_raw))
+                except Exception:  # noqa: BLE001
+                    pass
+            try:
+                if not cl.user_id:
+                    cl.login(user, password)
+                return self._reply(200, {"ok": True, "username": cl.username, "user_id": str(cl.user_id),
+                                         "sessionid": bool(cl.sessionid)})
+            except Exception as exc:  # noqa: BLE001
+                return self._reply(200, {"ok": False, "error": type(exc).__name__, "detail": str(exc)[:300]})
         if parsed.path == "/probe/ig":
             # which public routes can reach an Instagram reel without a session?
             code = (params.get("code") or [""])[0]
