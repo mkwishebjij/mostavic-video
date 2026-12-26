@@ -202,7 +202,11 @@ def download(url, tmp):
     cmd.append(url)
     res = run(cmd, MAX_SECONDS * 3)
     if res.returncode != 0:
-        return None, (res.stderr or res.stdout or "yt-dlp failed").strip()[-300:]
+        err = (res.stderr or res.stdout or "yt-dlp failed").strip()
+        # a file over the ceiling is a size verdict, not a download failure
+        if re.search(r"larger than max-filesize|max-filesize", err, re.I):
+            return None, "file larger than %d MB" % (MAX_BYTES // (1024 * 1024))
+        return None, err[-300:]
     for name in os.listdir(tmp):
         if name.startswith("video."):
             return os.path.join(tmp, name), None
