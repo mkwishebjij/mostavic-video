@@ -195,6 +195,15 @@ def send_to_telegram(chat_id, path, caption):
 
 def run_job(url, chat, burn_video=False):
     """Download, burn the signature and send the video. Returns a reply."""
+    log("job start chat=%s url=%s" % (chat, url[:90]))
+    try:
+        return _run_job(url, chat, burn_video)
+    except Exception as exc:  # noqa: BLE001 - a detached job must not die silently
+        log("job failed: %r" % (exc,))
+        return {"status": 500, "body": {"ok": False, "stage": "server", "error": str(exc)[-300:]}}
+
+
+def _run_job(url, chat, burn_video=False):
     tmp = tempfile.mkdtemp(prefix="mostavic-")
     try:
         src = None
@@ -211,7 +220,9 @@ def run_job(url, chat, burn_video=False):
                 if not src:
                     err = "%s | direct: %s" % (err, direct_err)
         if not src:
+            log("job download failed: %s" % err)
             return {"status": 422, "body": {"ok": False, "stage": "download", "error": err}}
+        log("job downloaded %s bytes" % os.path.getsize(src))
 
         info = probe(src)
         duration = float((info.get("format") or {}).get("duration") or 0)
@@ -233,7 +244,7 @@ def run_job(url, chat, burn_video=False):
 
         sent = send_to_telegram(chat, burned, CAPTION)
         size = os.path.getsize(burned)
-        log("sent %s bytes to %s" % (size, chat))
+        log("job done: sent %s bytes to %s" % (size, chat))
         return {"status": 200, "body": {"ok": True, "bytes": size, "duration": duration,
                                  "file_id": ((sent.get("result") or {}).get("video") or {}).get("file_id")}}
     except subprocess.TimeoutExpired:
