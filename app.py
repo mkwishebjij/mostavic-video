@@ -360,7 +360,19 @@ class Handler(BaseHTTPRequestHandler):
                     pass
                 return self._reply(200, out)
             except Exception as exc:  # noqa: BLE001
-                out.update({"error": type(exc).__name__, "detail": str(exc)[:300]})
+                out.update({"error": type(exc).__name__, "detail": str(exc)[:400]})
+                # Instagram's own words, so the block is never guessed at
+                for attr in ("error_type", "message", "status", "caa_actions", "checkpoint_url"):
+                    val = getattr(exc, attr, None)
+                    if val:
+                        out[attr] = val if isinstance(val, (str, int, float)) else str(val)[:300]
+                resp = getattr(exc, "response", None)
+                if resp is not None:
+                    out["http_status"] = getattr(resp, "status_code", None)
+                    try:
+                        out["body"] = (resp.text or "")[:600]
+                    except Exception:  # noqa: BLE001
+                        pass
                 return self._reply(200, out)
         if parsed.path == "/ig-status":
             return self._reply(200, {"ok": True, "cookies": os.path.exists(IG_COOKIES),
