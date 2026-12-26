@@ -32,6 +32,7 @@ PORT = int(os.environ.get("PORT", "10000"))
 
 MAX_SECONDS = 180
 COOKIES_FILE = "/etc/secrets/instagram_cookies.txt"
+IG_COOKIES = "/tmp/ig_cookies.txt"  # written by /ig-login when the session works
 MAX_BYTES = 48 * 1024 * 1024  # Telegram bot upload ceiling is 50 MB
 CAPTION = "\u2726 <b>powered by @Mostavicbot</b> \u2726"
 
@@ -127,7 +128,9 @@ def download(url, tmp):
     ]
     # a logged-in session, when one is present, unlocks Instagram and helps
     # TikTok; the file is a Render Secret File and never leaves the box
-    if os.path.exists(COOKIES_FILE):
+    if os.path.exists(IG_COOKIES):
+        cmd += ["--cookies", IG_COOKIES]
+    elif os.path.exists(COOKIES_FILE):
         cmd += ["--cookies", COOKIES_FILE]
     cmd.append(url)
     res = run(cmd, MAX_SECONDS * 3)
@@ -287,8 +290,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self._reply(400, {"ok": False, "error": "IG_USER / IG_PASS not set"})
             try:
                 from instagrapi import Client
+                import instagrapi as _ig
             except Exception as exc:  # noqa: BLE001
                 return self._reply(500, {"ok": False, "error": "instagrapi missing: %r" % (exc,)})
+            app_ver = (params.get("ver") or [""])[0] or os.environ.get("IG_APP_VERSION", "275.0.0.27.98")
+            ver_code = (params.get("code") or [""])[0] or os.environ.get("IG_APP_CODE", "489134523")
             cl = Client()
             settings_raw = os.environ.get("IG_SESSION_JSON", "")
             if settings_raw:
@@ -296,13 +302,70 @@ class Handler(BaseHTTPRequestHandler):
                     cl.set_settings(json.loads(settings_raw))
                 except Exception:  # noqa: BLE001
                     pass
+            if (params.get("device") or [""])[0] != "default":
+                try:
+                    cl.set_device({
+                        "app_version": app_ver,
+                        "android_version": 34,
+                        "android_release": "14",
+                        "manufacturer": "samsung",
+                        "model": "SM-S928B",
+                        "dpi": "450dpi",
+                        "resolution": "1440x3120",
+                        "chipset": "eux1",
+                    })
+                    cl.set_user_agent(
+                        "Instagram %s Android (34/14; 450dpi; 1440x3120; samsung; SM-S928B; eux1; en_US; %s)"
+                        % (app_ver, ver_code)
+                    )
+                    cl.set_locale("en_US")
+                    cl.set_timezone_offset(7200)
+                    cl.set_country("EG")
+                except Exception:  # noqa: BLE001
+                    pass
+            out = {"ok": False, "instagrapi": getattr(_ig, "__version__", "?"),
+                   "app_version": app_ver, "code": ver_code}
             try:
                 if not cl.user_id:
                     cl.login(user, password)
-                return self._reply(200, {"ok": True, "username": cl.username, "user_id": str(cl.user_id),
-                                         "sessionid": bool(cl.sessionid)})
+                out.update({"ok": True, "username": cl.username, "user_id": str(cl.user_id),
+                            "sessionid": bool(getattr(cl, "sessionid", ""))})
+                # turn the session into a Netscape cookie file yt-dlp can use;
+                # values never leave the box
+                try:
+                    ck = {}
+                    try:
+                        ck.update(cl.get_cookies() or {})
+                    except Exception:  # noqa: BLE001
+                        pass
+                    for key in ("sessionid", "csrftoken", "ds_user_id", "mid", "ig_did", "rur"):
+                        val = getattr(cl, key, "") or ck.get(key, "")
+                        if val:
+                            ck[key] = val
+                    exp = int(time.time()) + 300 * 24 * 3600
+                    lines = ["# Netscape HTTP Cookie File"]
+                    for name in ("sessionid", "csrftoken", "ds_user_id", "mid", "ig_did", "rur"):
+                        if ck.get(name):
+                            lines.append("\t".join([".instagram.com", "TRUE", "/", "TRUE",
+                                                    str(exp), name, str(ck[name])]))
+                    with open(IG_COOKIES, "w") as fh:
+                        fh.write("\n".join(lines) + "\n")
+                    out["cookies_written"] = len(lines) - 1
+                except Exception as exc:  # noqa: BLE001
+                    out["cookies_error"] = repr(exc)[:160]
+                try:
+                    with open("/tmp/ig_session.json", "w") as fh:
+                        json.dump(cl.get_settings(), fh)
+                except Exception:  # noqa: BLE001
+                    pass
+                return self._reply(200, out)
             except Exception as exc:  # noqa: BLE001
-                return self._reply(200, {"ok": False, "error": type(exc).__name__, "detail": str(exc)[:300]})
+                out.update({"error": type(exc).__name__, "detail": str(exc)[:300]})
+                return self._reply(200, out)
+        if parsed.path == "/ig-status":
+            return self._reply(200, {"ok": True, "cookies": os.path.exists(IG_COOKIES),
+                                     "cookies_file": IG_COOKIES if os.path.exists(IG_COOKIES) else None,
+                                     "session_json": os.path.exists("/tmp/ig_session.json")})
         if parsed.path == "/probe/ig":
             # which public routes can reach an Instagram reel without a session?
             code = (params.get("code") or [""])[0]
