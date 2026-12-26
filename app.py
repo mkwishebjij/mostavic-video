@@ -513,6 +513,32 @@ class Handler(BaseHTTPRequestHandler):
                     continue
             out["domain_age_days"] = age_days
 
+            # piracy / repack / warez signals: a warning, never a virus claim
+            PIRACY_HOSTS = (
+                "fitgirl-repacks.site", "fitgirl-repacks.com", "fitgirlrepacks.site",
+                "dodi-repacks.site", "dodi-repacks.com", "1337x.to", "1337x.st", "rarbg.to",
+                "thepiratebay.org", "thepiratebay10.org", "yts.mx", "yts.lt", "nyaa.si",
+                "limetorrents.lol", "torrentz2.eu", "kickass.to", "ext.to", "glodls.to",
+                "elamigos.site", "skidrowreloaded.com", "igg-games.com", "steamunlocked.net",
+                "oceanofgames.com", "apunkagames.com", "fitgirl-repack.com", "repack-games.com"
+            )
+            PIRACY_WORDS = (
+                "repack", "crack", "cracked", "keygen", "warez", "torrent", "crackfix",
+                "preinstalled", "pre-installed", "fitgirl", "dodi", "skidrow", "codex",
+                "razor1911", "elamigos", "empress", "plaza", "download-free", "full-version",
+                "nulled", "pirated"
+            )
+            piracy = []
+            host_flat = host.replace("-", "").replace(".", "")
+            if any(h in host or host.endswith("." + h) for h in PIRACY_HOSTS) or any(
+                h.replace("-", "").replace(".", "") in host_flat for h in PIRACY_HOSTS
+            ):
+                piracy.append("موقع ريباك/تحميل معروف")
+            haystack = (host + urlparse(target).path).lower()
+            hit_words = [w for w in PIRACY_WORDS if w in haystack]
+            if hit_words:
+                piracy.append("كلمات ريباك/كراك في اللينك: " + " · ".join(hit_words[:3]))
+
             shape = []
             if re.match(r"^\d+\.\d+\.\d+\.\d+$", host):
                 shape.append("عنوان IP بدل اسم موقع")
@@ -554,6 +580,9 @@ class Handler(BaseHTTPRequestHandler):
             if blocked:
                 out["verdict"] = "danger"
                 out["reasons"] = blocked + shape
+            elif piracy:
+                out["verdict"] = "risky"
+                out["reasons"] = ["موقع تحميل/ريباك — احتمال فيروسات عالي"] + piracy + shape
             elif (age_days is not None and age_days < 30) or len(shape) >= 2:
                 out["verdict"] = "suspicious"
                 out["reasons"] = shape + (["الموقع جديد (أقل من ٣٠ يوم)"] if age_days is not None and age_days < 30 else [])
