@@ -441,6 +441,61 @@ class Handler(BaseHTTPRequestHandler):
                     except Exception:  # noqa: BLE001
                         pass
                 return self._reply(200, out)
+        if parsed.path == "/probe/adult":
+            # technical feasibility only: metadata + a bounded download attempt.
+            # No title or any content is returned, only numbers and the error.
+            url = (params.get("url") or [""])[0]
+            if not re.match(r"^https?://[^\s]+$", url or ""):
+                return self._reply(400, {"ok": False, "error": "an http(s) url is required"})
+            cookie = (params.get("cookie") or [""])[0]
+            out = {"ok": False}
+            t0 = time.time()
+            meta_cmd = ["yt-dlp", "--no-playlist", "--no-warnings", "-J"]
+            if cookie:
+                meta_cmd += ["--add-header", "Cookie: " + cookie]
+            meta_cmd += ["--", url]
+            res = run(meta_cmd, 90)
+            out["meta_seconds"] = round(time.time() - t0, 1)
+            if res.returncode != 0:
+                out["stage"] = "metadata"
+                out["error"] = (res.stderr or res.stdout or "yt-dlp failed").strip()[-200:]
+                return self._reply(200, out)
+            try:
+                info = json.loads(res.stdout)
+            except Exception:  # noqa: BLE001
+                out["stage"] = "metadata"
+                out["error"] = "unreadable metadata"
+                return self._reply(200, out)
+            formats = info.get("formats") or []
+            sizes = [f.get("filesize") or f.get("filesize_approx") or 0 for f in formats]
+            out.update({
+                "extractor": info.get("extractor_key") or info.get("extractor"),
+                "duration": info.get("duration"),
+                "formats": len(formats),
+                "max_format_bytes": max(sizes) if sizes else 0,
+                "min_format_bytes": min([x for x in sizes if x]) if any(sizes) else 0,
+                "has_direct_url": any(str(f.get("url", "")).startswith("http") for f in formats),
+                "age_limit": info.get("age_limit")
+            })
+            tmp = tempfile.mkdtemp(prefix="mostavic-")
+            tpl = os.path.join(tmp, "video.%(ext)s")
+            dl_cmd = ["yt-dlp", "--no-playlist", "--no-warnings", "--max-filesize", str(MAX_BYTES),
+                      "-f", "b[ext=mp4]/b", "--merge-output-format", "mp4", "-o", tpl]
+            if cookie:
+                dl_cmd += ["--add-header", "Cookie: " + cookie]
+            dl_cmd += ["--", url]
+            t1 = time.time()
+            dl = run(dl_cmd, 150)
+            out["download_seconds"] = round(time.time() - t1, 1)
+            made = [f for f in os.listdir(tmp) if f.startswith("video.")]
+            if made:
+                path = os.path.join(tmp, made[0])
+                out.update({"ok": True, "bytes": os.path.getsize(path), "ext": made[0].split(".")[-1]})
+            else:
+                out["stage"] = "download"
+                out["error"] = (dl.stderr or dl.stdout or "no file").strip()[-200:]
+            shutil.rmtree(tmp, ignore_errors=True)
+            return self._reply(200, out)
         if parsed.path == "/igcookies-set":
             key = (params.get("key") or [""])[0] or self.headers.get("x-api-key", "")
             if API_KEY and key != API_KEY:
