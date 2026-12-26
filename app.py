@@ -214,7 +214,7 @@ def download(url, tmp):
     err = (res.stderr or "") + (res.stdout or "")
     if re.search(r"larger than max-filesize|max-filesize", err, re.I):
         return None, "file larger than %d MB" % (MAX_BYTES // (1024 * 1024))
-    return None, "no file"
+    return None, ("no file: " + err.strip()[-160:]) if err.strip() else "no file"
 
 
 def burn(src, tmp):
