@@ -23,6 +23,7 @@ import time
 import urllib.request
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import urllib.parse
 from urllib.parse import parse_qs, urlparse
 
 API_KEY = os.environ.get("API_KEY", "") or os.environ.get("BOT_TOKEN", "")
@@ -272,6 +273,19 @@ class Handler(BaseHTTPRequestHandler):
         if parsed.path == "/health":
             return self._reply(200, {"ok": True, "ytdlp": bool(shutil.which("yt-dlp")), "ffmpeg": ffmpeg_bin()})
         params = parse_qs(parsed.query)
+        if (params.get("probe") or [""])[0] == "tgpost":
+            # does a small POST to Telegram work from this box?
+            started = time.time()
+            data = urllib.parse.urlencode({"chat_id": "6812048715", "text": "probe"}).encode()
+            try:
+                with urllib.request.urlopen(
+                    "https://api.telegram.org/bot%s/sendMessage" % BOT_TOKEN, data=data, timeout=30
+                ) as resp:
+                    body = resp.read().decode()[:120]
+                return self._reply(200, {"ok": True, "ms": int((time.time() - started) * 1000), "body": body})
+            except Exception as exc:  # noqa: BLE001
+                return self._reply(200, {"ok": False, "ms": int((time.time() - started) * 1000),
+                                         "error": repr(exc)[:300]})
         if (params.get("probe") or [""])[0] == "tg":
             started = time.time()
             try:
