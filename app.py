@@ -28,7 +28,7 @@ BOT_TOKEN = os.environ.get("BOT_TOKEN", "")
 PORT = int(os.environ.get("PORT", "10000"))
 
 MAX_SECONDS = 180
-MAX_BYTES = 40 * 1024 * 1024
+MAX_BYTES = 48 * 1024 * 1024  # Telegram bot upload ceiling is 50 MB
 CAPTION = "\u2726 <b>powered by @Mostavicbot</b> \u2726"
 
 # the signature strip (star + Quicksand + letter spacing + soft halo), inlined so
@@ -148,11 +148,20 @@ def burn(src, tmp):
         max(16, int(width * 0.024)),
         max(28, int(width * 0.042)),
     )
+    # a big source is re-encoded to a bitrate that keeps the result under
+    # Telegram's 50 MB limit, and fast: this box has a tenth of a CPU
+    size = os.path.getsize(src)
+    seconds = float((probe(src).get("format") or {}).get("duration") or 0) or 1.0
+    rate = ["-crf", "24", "-preset", "veryfast"]
+    if size > 24 * 1024 * 1024:
+        target = 44 * 1024 * 1024 * 8 / seconds
+        rate = ["-b:v", str(int(target)), "-maxrate", str(int(target * 1.2)),
+                "-bufsize", str(int(target * 2)), "-preset", "ultrafast"]
     res = run(
         [ffmpeg_bin(), "-y", "-loglevel", "error", "-i", src, "-i", sig,
-         "-filter_complex", filt, "-c:v", "libx264", "-preset", "veryfast",
-         "-crf", "24", "-c:a", "copy", out],
-        MAX_SECONDS * 4,
+         "-filter_complex", filt] + rate +
+        ["-c:a", "copy", out],
+        MAX_SECONDS * 6,
     )
     if res.returncode != 0 or not os.path.exists(out):
         return None, (res.stderr or "ffmpeg failed").strip()[-300:]
@@ -230,7 +239,7 @@ class Handler(BaseHTTPRequestHandler):
             if duration > MAX_SECONDS:
                 return self._reply(422, {"ok": False, "stage": "limit", "error": "video longer than %ds" % MAX_SECONDS})
             if os.path.getsize(src) > MAX_BYTES:
-                return self._reply(422, {"ok": False, "stage": "limit", "error": "file larger than 40 MB"})
+                return self._reply(422, {"ok": False, "stage": "limit", "error": "file larger than 48 MB"})
 
             burned, err = burn(src, tmp)
             if not burned:
