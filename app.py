@@ -278,7 +278,10 @@ def download(url, tmp):
         "--no-warnings",
         "--max-filesize", str(MAX_BYTES),
         "--match-filter", "duration < %d" % (MAX_SECONDS + 1),
-        "-f", "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/b",
+        # Telegram bots cap a file at 50 MB, so asking for the best available
+        # (often 1080p or 4K) only guarantees a rejected download: 720p first,
+        # then anything smaller, and only then the best stream.
+        "-f", "bv*[height<=720][ext=mp4]+ba[ext=m4a]/b[height<=720][ext=mp4]/bv*[height<=720]+ba/b[height<=720]/b",
         "--merge-output-format", "mp4",
         "-o", out_tpl,
     ]
