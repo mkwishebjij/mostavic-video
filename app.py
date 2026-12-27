@@ -354,6 +354,39 @@ def reddit_direct(url, dest):
     return None, "reddit: no playable video in that post"
 
 
+def xnxx_direct(url, dest):
+    """xnxx pages hand out a signed mp4 right in the HTML, and the server can read
+    the page even when yt-dlp's own request is answered with 404. Read the page
+    with a browser user agent and download the best mp4 it names."""
+    try:
+        req = urllib.request.Request(
+            url,
+            headers={
+                "User-Agent": BROWSER_UA,
+                "Accept-Language": "en-US,en;q=0.9",
+                "Accept": "text/html,application/xhtml+xml",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            html = resp.read().decode("utf-8", "replace")
+    except Exception as exc:  # noqa: BLE001
+        return None, "xnxx page: %r" % (exc,)
+    found = re.findall(r'https://[^"\']+\.mp4[^"\']*', html)
+    if not found:
+        return None, "xnxx: no mp4 in the page"
+    ranked = []
+    for u in found:
+        m = re.search(r"_(\d{3,4})p\.mp4", u)
+        ranked.append((int(m.group(1)) if m else 0, u))
+    ranked.sort(reverse=True)
+    for _, u in ranked:
+        src, err = direct_download(u.replace("&amp;", "&"), dest)
+        if src:
+            return src, None
+        log("xnxx direct failed: %s" % (err,))
+    return None, "xnxx: mp4 links did not download"
+
+
 def download(url, tmp):
     """yt-dlp first (cleanest source), the caller falls back to a direct link."""
     if "pornhub.com" in url:
@@ -361,6 +394,11 @@ def download(url, tmp):
         if src:
             return src, None
         log("pornhub direct failed, falling back to yt-dlp: %s" % (ph_err,))
+    if "xnxx" in url:
+        src, xa_err = xnxx_direct(url, os.path.join(tmp, "xnxx.mp4"))
+        if src:
+            return src, None
+        log("xnxx direct failed, falling back to yt-dlp: %s" % (xa_err,))
     if "reddit.com" in url or "redd.it" in url:
         src, rd_err = reddit_direct(url, os.path.join(tmp, "reddit.mp4"))
         if src:
@@ -560,7 +598,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         parsed = urlparse(self.path)
         if parsed.path == "/health":
-            return self._reply(200, {"ok": True, "ytdlp": bool(shutil.which("yt-dlp")), "ffmpeg": ffmpeg_bin(), "rev": "2026-12-27-ua", "max_seconds": MAX_SECONDS})
+            return self._reply(200, {"ok": True, "ytdlp": bool(shutil.which("yt-dlp")), "ffmpeg": ffmpeg_bin(), "rev": "2026-12-27-xnxx", "max_seconds": MAX_SECONDS})
         params = parse_qs(parsed.query)
         if parsed.path == "/ig-login":
             # a logged-in Instagram session, made on the server with instagrapi:
