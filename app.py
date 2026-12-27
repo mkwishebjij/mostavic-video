@@ -371,6 +371,10 @@ def download(url, tmp):
         "yt-dlp",
         "--no-playlist",
         "--no-warnings",
+        # several hosts answer 404 to yt-dlp's own user agent and serve a normal
+        # page to a browser one, so every request goes out looking like a browser
+        "--user-agent", BROWSER_UA,
+        "--add-header", "Accept-Language:en-US,en;q=0.9",
         "--max-filesize", str(MAX_BYTES),
         # Telegram bots cap a file at 50 MB, so asking for the best available
         # (often 1080p or 4K) only guarantees a rejected download: 720p first,
@@ -556,7 +560,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         parsed = urlparse(self.path)
         if parsed.path == "/health":
-            return self._reply(200, {"ok": True, "ytdlp": bool(shutil.which("yt-dlp")), "ffmpeg": ffmpeg_bin(), "rev": "2026-12-27-manifest", "max_seconds": MAX_SECONDS})
+            return self._reply(200, {"ok": True, "ytdlp": bool(shutil.which("yt-dlp")), "ffmpeg": ffmpeg_bin(), "rev": "2026-12-27-ua", "max_seconds": MAX_SECONDS})
         params = parse_qs(parsed.query)
         if parsed.path == "/ig-login":
             # a logged-in Instagram session, made on the server with instagrapi:
