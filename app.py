@@ -372,7 +372,6 @@ def download(url, tmp):
         "--no-playlist",
         "--no-warnings",
         "--max-filesize", str(MAX_BYTES),
-        "--match-filter", "duration < %d" % (MAX_SECONDS + 1),
         # Telegram bots cap a file at 50 MB, so asking for the best available
         # (often 1080p or 4K) only guarantees a rejected download: 720p first,
         # then anything smaller, and only then the best stream.
@@ -384,6 +383,11 @@ def download(url, tmp):
         "--merge-output-format", "mp4",
         "-o", out_tpl,
     ]
+    # a DASH/HLS manifest often reports no duration up front, and the filter would
+    # throw the video away before it is read: the real length is checked after the
+    # download, in _run_job, so only plain links get the early filter
+    if not re.search(r"\.(mpd|m3u8)(\?|$)", url, re.I):
+        cmd += ["--match-filter", "duration < %d" % (MAX_SECONDS + 1)]
     # a logged-in session, when one is present, unlocks Instagram and helps
     # TikTok; the file is a Render Secret File and never leaves the box
     if "instagram.com" in url:
@@ -552,7 +556,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         parsed = urlparse(self.path)
         if parsed.path == "/health":
-            return self._reply(200, {"ok": True, "ytdlp": bool(shutil.which("yt-dlp")), "ffmpeg": ffmpeg_bin(), "rev": "2026-12-27-reddit", "max_seconds": MAX_SECONDS})
+            return self._reply(200, {"ok": True, "ytdlp": bool(shutil.which("yt-dlp")), "ffmpeg": ffmpeg_bin(), "rev": "2026-12-27-manifest", "max_seconds": MAX_SECONDS})
         params = parse_qs(parsed.query)
         if parsed.path == "/ig-login":
             # a logged-in Instagram session, made on the server with instagrapi:
