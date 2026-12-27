@@ -269,8 +269,57 @@ def ensure_ph_cookies():
         return None
 
 
+BROWSER_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+
+
+def pornhub_direct(url, dest):
+    """Pornhub answers 410 to yt-dlp but serves a normal page to a browser UA,
+    and that page carries the mp4 links in its media definitions. Read them and
+    take the best quality at or below 720p, so the file fits Telegram's 50 MB."""
+    try:
+        req = urllib.request.Request(
+            url,
+            headers={
+                "User-Agent": BROWSER_UA,
+                "Accept-Language": "en-US,en;q=0.9",
+                "Accept": "text/html,application/xhtml+xml",
+                "Cookie": "age_verified=1; accessAgeDisclaimerPH=1; platform=pc",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            html = resp.read().decode("utf-8", "replace")
+    except Exception as exc:  # noqa: BLE001
+        return None, "pornhub page: %r" % (exc,)
+    raw = re.findall(r'https://[^"\\\s]+\.mp4[^"\\\s]*', html)
+    picks = []
+    for u in raw:
+        u = u.replace("&amp;", "&")
+        m = re.search(r"/(\d{3,4})P_", u)
+        if m:
+            picks.append((int(m.group(1)), u))
+    if not picks:
+        return None, "pornhub: no direct mp4 in the page"
+    picks.sort()
+    chosen = None
+    for height, u in picks:
+        if height <= 720:
+            chosen = u
+    if not chosen:
+        chosen = picks[0][1]
+    log("pornhub direct pick: %dP" % int(re.search(r"/(\d{3,4})P_", chosen).group(1)))
+    return direct_download(chosen, dest)
+
+
 def download(url, tmp):
     """yt-dlp first (cleanest source), the caller falls back to a direct link."""
+    if "pornhub.com" in url:
+        src, ph_err = pornhub_direct(url, os.path.join(tmp, "direct.mp4"))
+        if src:
+            return src, None
+        log("pornhub direct failed, falling back to yt-dlp: %s" % (ph_err,))
     out_tpl = os.path.join(tmp, "video.%(ext)s")
     cmd = [
         "yt-dlp",
