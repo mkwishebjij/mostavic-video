@@ -330,7 +330,11 @@ def download(url, tmp):
         # Telegram bots cap a file at 50 MB, so asking for the best available
         # (often 1080p or 4K) only guarantees a rejected download: 720p first,
         # then anything smaller, and only then the best stream.
-        "-f", "bv*[height<=720][ext=mp4]+ba[ext=m4a]/b[height<=720][ext=mp4]/bv*[height<=720]+ba/b[height<=720]/b",
+        # Telegram bots cap a file at 50 MB. Ask for a size-bounded 720p first and
+        # drop to 480p when that is too big, so a 10-15 minute clip still fits.
+        "-f",
+        "bv*[height<=720][filesize<40M][ext=mp4]+ba[ext=m4a]/b[height<=720][filesize<40M][ext=mp4]/"
+        "bv*[height<=480][ext=mp4]+ba[ext=m4a]/b[height<=480][ext=mp4]/b[height<=480]/b",
         "--merge-output-format", "mp4",
         "-o", out_tpl,
     ]
