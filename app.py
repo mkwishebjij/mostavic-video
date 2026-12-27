@@ -653,7 +653,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         parsed = urlparse(self.path)
         if parsed.path == "/health":
-            return self._reply(200, {"ok": True, "ytdlp": bool(shutil.which("yt-dlp")), "ffmpeg": ffmpeg_bin(), "rev": "2026-12-27-timeout", "max_seconds": MAX_SECONDS})
+            return self._reply(200, {"ok": True, "ytdlp": bool(shutil.which("yt-dlp")), "ffmpeg": ffmpeg_bin(), "rev": "2026-12-27-dom", "max_seconds": MAX_SECONDS})
         params = parse_qs(parsed.query)
         if parsed.path == "/ig-login":
             # a logged-in Instagram session, made on the server with instagrapi:
