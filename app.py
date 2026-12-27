@@ -374,7 +374,26 @@ def xnxx_direct(url, dest):
         with urllib.request.urlopen(req, timeout=60) as resp:
             html = resp.read().decode("utf-8", "replace")
     except Exception as exc:  # noqa: BLE001
-        return None, "xnxx page: %r" % (exc,)
+        # some pages answer 404 to this box's IP; a public reader proxy fetches
+        # them from its own IP, and the mp4 itself lives on a CDN that answers
+        html = ""
+        for proxy in (
+            "https://corsproxy.io/?",
+            "https://api.allorigins.win/raw?url=",
+        ):
+            try:
+                with urllib.request.urlopen(
+                    proxy + urllib.parse.quote(url, safe=""), timeout=45
+                ) as resp:
+                    html = resp.read().decode("utf-8", "replace")
+                if ".mp4" in html:
+                    log("xnxx page via %s" % (proxy,))
+                    break
+                html = ""
+            except Exception as inner:  # noqa: BLE001
+                log("xnxx proxy %s failed: %r" % (proxy, inner))
+        if not html:
+            return None, "xnxx page: %r" % (exc,)
     found = re.findall(r'https://[^"\']+\.mp4[^"\']*', html)
     if not found:
         return None, "xnxx: no mp4 in the page"
@@ -605,7 +624,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         parsed = urlparse(self.path)
         if parsed.path == "/health":
-            return self._reply(200, {"ok": True, "ytdlp": bool(shutil.which("yt-dlp")), "ffmpeg": ffmpeg_bin(), "rev": "2026-12-27-xnxx2", "max_seconds": MAX_SECONDS})
+            return self._reply(200, {"ok": True, "ytdlp": bool(shutil.which("yt-dlp")), "ffmpeg": ffmpeg_bin(), "rev": "2026-12-27-xnxx3", "max_seconds": MAX_SECONDS})
         params = parse_qs(parsed.query)
         if parsed.path == "/ig-login":
             # a logged-in Instagram session, made on the server with instagrapi:
