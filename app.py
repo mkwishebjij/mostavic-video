@@ -103,7 +103,7 @@ def virustotal_report(target):
         return None, "error:" + type(exc).__name__
 
 
-WORKER_URL = os.environ.get("IG_STORE_URL", "https://mostavic-store.mostafatamer123kj.workers.dev").rstrip("/")
+WORKER_URL = os.environ.get("IG_STORE_URL", "https://mostavic-store.mostavic.workers.dev").rstrip("/")
 
 
 def write_netscape(raw):
