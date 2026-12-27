@@ -234,9 +234,13 @@ def probe(path):
     }
 
 
-def direct_download(url, dest):
-    """Plain GET, used for CDN links that carry no .mp4 in the path."""
-    req = urllib.request.Request(url, headers={"user-agent": "Mozilla/5.0"})
+def direct_download(url, dest, referer=None):
+    """Plain GET, used for CDN links that carry no .mp4 in the path. Some CDNs
+    only answer when the request carries the page it came from."""
+    headers = {"user-agent": BROWSER_UA}
+    if referer:
+        headers["Referer"] = referer
+    req = urllib.request.Request(url, headers=headers)
     with urllib.request.urlopen(req, timeout=120) as resp:
         kind = resp.headers.get("content-type", "")
         if not kind.startswith("video/"):
@@ -380,7 +384,10 @@ def xnxx_direct(url, dest):
         ranked.append((int(m.group(1)) if m else 0, u))
     ranked.sort(reverse=True)
     for _, u in ranked:
-        src, err = direct_download(u.replace("&amp;", "&"), dest)
+        try:
+            src, err = direct_download(u.replace("&amp;", "&"), dest, referer=url)
+        except Exception as exc:  # noqa: BLE001 - try the next quality instead
+            src, err = None, repr(exc)
         if src:
             return src, None
         log("xnxx direct failed: %s" % (err,))
@@ -598,7 +605,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         parsed = urlparse(self.path)
         if parsed.path == "/health":
-            return self._reply(200, {"ok": True, "ytdlp": bool(shutil.which("yt-dlp")), "ffmpeg": ffmpeg_bin(), "rev": "2026-12-27-xnxx", "max_seconds": MAX_SECONDS})
+            return self._reply(200, {"ok": True, "ytdlp": bool(shutil.which("yt-dlp")), "ffmpeg": ffmpeg_bin(), "rev": "2026-12-27-xnxx2", "max_seconds": MAX_SECONDS})
         params = parse_qs(parsed.query)
         if parsed.path == "/ig-login":
             # a logged-in Instagram session, made on the server with instagrapi:
