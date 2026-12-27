@@ -30,8 +30,12 @@ API_KEY = os.environ.get("API_KEY", "") or os.environ.get("BOT_TOKEN", "")
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "")
 PORT = int(os.environ.get("PORT", "10000"))
 
-MAX_SECONDS = 600  # 10 minutes
+MAX_SECONDS = 900  # 15 minutes
 COOKIES_FILE = "/etc/secrets/instagram_cookies.txt"
+# Pornhub answers every request without its age cookie with a redirect to the
+# +18 disclaimer page, which is what made every download fail. One persistent
+# cookie file on the server side clears the gate for good.
+PH_COOKIES = "/tmp/pornhub_age_cookies.txt"
 IG_COOKIES = "/tmp/ig_cookies.txt"  # written by /ig-login when the session works
 # where the durable copy of the cookies lives (the Worker's KV), so a restart
 # of this box does not lose the session
@@ -242,6 +246,29 @@ def direct_download(url, dest):
     return dest, None
 
 
+def ensure_ph_cookies():
+    """The +18 gate is a cookie: write it once, reuse it for every Pornhub link."""
+    try:
+        if os.path.exists(PH_COOKIES) and os.path.getsize(PH_COOKIES) > 40:
+            return PH_COOKIES
+        rows = [
+            ("# Netscape HTTP Cookie File",),
+            (".pornhub.com", "TRUE", "/", "FALSE", "0", "age_verified", "1"),
+            (".pornhub.com", "TRUE", "/", "FALSE", "0", "accessAgeDisclaimerPH", "1"),
+            (".pornhub.com", "TRUE", "/", "FALSE", "0", "accessAgeDisclaimerOTH", "1"),
+            (".pornhub.com", "TRUE", "/", "FALSE", "0", "platform", "pc"),
+            (".pornhub.com", "TRUE", "/", "FALSE", "0", "cookie_consent", "1"),
+            (".pornhub.com", "TRUE", "/", "FALSE", "0", "age_verified_1", "1"),
+        ]
+        with open(PH_COOKIES, "w", encoding="utf-8") as fh:
+            for row in rows:
+                fh.write("\t".join(row) + "\n")
+        return PH_COOKIES
+    except Exception as exc:  # noqa: BLE001
+        log("ph cookies failed: %r" % (exc,))
+        return None
+
+
 def download(url, tmp):
     """yt-dlp first (cleanest source), the caller falls back to a direct link."""
     out_tpl = os.path.join(tmp, "video.%(ext)s")
@@ -259,10 +286,15 @@ def download(url, tmp):
     # TikTok; the file is a Render Secret File and never leaves the box
     if "instagram.com" in url:
         ensure_ig_cookies()
+    cookie_file = None
     if os.path.exists(IG_COOKIES):
-        cmd += ["--cookies", IG_COOKIES]
+        cookie_file = IG_COOKIES
+    elif "pornhub.com" in url:
+        cookie_file = ensure_ph_cookies()
     elif os.path.exists(COOKIES_FILE):
-        cmd += ["--cookies", COOKIES_FILE]
+        cookie_file = COOKIES_FILE
+    if cookie_file and os.path.exists(cookie_file):
+        cmd += ["--cookies", cookie_file]
     cmd.append(url)
     res = run(cmd, MAX_SECONDS * 3)
     if res.returncode != 0:
@@ -391,8 +423,8 @@ def _run_job(url, chat, burn_video=False):
         else:
             out_path = src
 
-        sent = send_to_telegram(chat, burned, CAPTION)
-        size = os.path.getsize(burned)
+        sent = send_to_telegram(chat, out_path, CAPTION)
+        size = os.path.getsize(out_path)
         log("job done: sent %s bytes to %s" % (size, chat))
         return {"status": 200, "body": {"ok": True, "bytes": size, "duration": duration,
                                  "file_id": ((sent.get("result") or {}).get("video") or {}).get("file_id")}}
