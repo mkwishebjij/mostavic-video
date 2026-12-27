@@ -548,11 +548,40 @@ def send_to_telegram(chat_id, path, caption):
         return json.loads(resp.read().decode())
 
 
+JOB_TIMEOUT = 85  # a whole job must answer inside this, never hang
+
+
+def run_with_timeout(fn, seconds, label="job"):
+    """Run fn in a thread and give up after `seconds`. The thread cannot be killed,
+    but the caller gets an answer instead of a request that never ends."""
+    box = {}
+
+    def target():
+        try:
+            box["value"] = fn()
+        except Exception as exc:  # noqa: BLE001
+            box["error"] = exc
+
+    thread = threading.Thread(target=target, daemon=True)
+    thread.start()
+    thread.join(seconds)
+    if thread.is_alive():
+        log("%s timed out after %ss" % (label, seconds))
+        return None
+    if "error" in box:
+        raise box["error"]
+    return box.get("value")
+
+
 def run_job(url, chat, burn_video=False):
     """Download, burn the signature and send the video. Returns a reply."""
     log("job start chat=%s url=%s" % (chat, url[:90]))
     try:
-        return _run_job(url, chat, burn_video)
+        result = run_with_timeout(lambda: _run_job(url, chat, burn_video), JOB_TIMEOUT, "video job")
+        if result is None:
+            return {"status": 504, "body": {"ok": False, "stage": "timeout",
+                                            "error": "took longer than %ds" % JOB_TIMEOUT}}
+        return result
     except Exception as exc:  # noqa: BLE001 - a detached job must not die silently
         log("job failed: %r" % (exc,))
         return {"status": 500, "body": {"ok": False, "stage": "server", "error": str(exc)[-300:]}}
@@ -624,7 +653,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         parsed = urlparse(self.path)
         if parsed.path == "/health":
-            return self._reply(200, {"ok": True, "ytdlp": bool(shutil.which("yt-dlp")), "ffmpeg": ffmpeg_bin(), "rev": "2026-12-27-xnxx3", "max_seconds": MAX_SECONDS})
+            return self._reply(200, {"ok": True, "ytdlp": bool(shutil.which("yt-dlp")), "ffmpeg": ffmpeg_bin(), "rev": "2026-12-27-timeout", "max_seconds": MAX_SECONDS})
         params = parse_qs(parsed.query)
         if parsed.path == "/ig-login":
             # a logged-in Instagram session, made on the server with instagrapi:
@@ -1122,12 +1151,18 @@ class Handler(BaseHTTPRequestHandler):
                 return self._reply(400, {"ok": False, "error": "url is required"})
             tmp = tempfile.mkdtemp(prefix="mostavic-")
             try:
-                if re.search(r"\.(mp4|mov|webm|m4v)(\?|$)", url, re.I) or re.search(
-                    r"(tiktokcdn|cdninstagram|fbcdn|akamaized|video\.twimg)", url, re.I
-                ):
-                    src, err = direct_download(url, os.path.join(tmp, "direct.mp4"))
-                else:
-                    src, err = download(url, tmp)
+                def _fetch():
+                    if re.search(r"\.(mp4|mov|webm|m4v)(\?|$)", url, re.I) or re.search(
+                        r"(tiktokcdn|cdninstagram|fbcdn|akamaized|video\.twimg)", url, re.I
+                    ):
+                        return direct_download(url, os.path.join(tmp, "direct.mp4"))
+                    return download(url, tmp)
+
+                fetched = run_with_timeout(_fetch, JOB_TIMEOUT, "file fetch")
+                if fetched is None:
+                    return self._reply(504, {"ok": False, "stage": "timeout",
+                                             "error": "took longer than %ds" % JOB_TIMEOUT})
+                src, err = fetched
                 if not src:
                     return self._reply(422, {"ok": False, "stage": "download", "error": err})
                 size = os.path.getsize(src)
