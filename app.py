@@ -313,6 +313,47 @@ def pornhub_direct(url, dest):
     return direct_download(chosen, dest)
 
 
+def reddit_direct(url, dest):
+    """A Reddit post link carries its video in v.redd.it as separate DASH/HLS
+    streams, so the plain fallback mp4 has no sound. Read the post JSON, take the
+    HLS playlist and let ffmpeg merge picture and audio into one file."""
+    base = url.split("?")[0].rstrip("/")
+    if not base.endswith(".json"):
+        base += ".json"
+    try:
+        req = urllib.request.Request(
+            base,
+            headers={
+                "User-Agent": BROWSER_UA,
+                "Accept": "application/json, text/plain, */*",
+                "Accept-Language": "en-US,en;q=0.9",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=45) as resp:
+            payload = json.loads(resp.read().decode("utf-8", "replace"))
+    except Exception as exc:  # noqa: BLE001
+        return None, "reddit post json: %r" % (exc,)
+    try:
+        post = payload[0]["data"]["children"][0]["data"]
+    except Exception:  # noqa: BLE001
+        return None, "reddit: unexpected post shape"
+    rv = ((post.get("media") or {}).get("reddit_video")) or ((post.get("secure_media") or {}).get("reddit_video")) or {}
+    hls = rv.get("hls_url") or ""
+    fallback = rv.get("fallback_url") or ""
+    log("reddit: hls=%s fallback=%s duration=%s" % (bool(hls), bool(fallback), rv.get("duration")))
+    if hls:
+        cmd = ["ffmpeg", "-y", "-loglevel", "error", "-i", hls, "-c", "copy", "-bsf:a", "aac_adtstoasc", dest]
+        run(cmd, 300)
+        if os.path.exists(dest) and os.path.getsize(dest) > 0:
+            return dest, None
+        log("reddit: ffmpeg merge failed, trying the silent fallback")
+    if fallback:
+        src, err = direct_download(fallback, dest)
+        if src:
+            return src, "reddit-no-audio"
+    return None, "reddit: no playable video in that post"
+
+
 def download(url, tmp):
     """yt-dlp first (cleanest source), the caller falls back to a direct link."""
     if "pornhub.com" in url:
@@ -320,6 +361,11 @@ def download(url, tmp):
         if src:
             return src, None
         log("pornhub direct failed, falling back to yt-dlp: %s" % (ph_err,))
+    if "reddit.com" in url or "redd.it" in url:
+        src, rd_err = reddit_direct(url, os.path.join(tmp, "reddit.mp4"))
+        if src:
+            return src, None
+        log("reddit direct failed, falling back to yt-dlp: %s" % (rd_err,))
     out_tpl = os.path.join(tmp, "video.%(ext)s")
     cmd = [
         "yt-dlp",
@@ -506,7 +552,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         parsed = urlparse(self.path)
         if parsed.path == "/health":
-            return self._reply(200, {"ok": True, "ytdlp": bool(shutil.which("yt-dlp")), "ffmpeg": ffmpeg_bin(), "rev": "2026-12-27-ph-direct", "max_seconds": MAX_SECONDS})
+            return self._reply(200, {"ok": True, "ytdlp": bool(shutil.which("yt-dlp")), "ffmpeg": ffmpeg_bin(), "rev": "2026-12-27-reddit", "max_seconds": MAX_SECONDS})
         params = parse_qs(parsed.query)
         if parsed.path == "/ig-login":
             # a logged-in Instagram session, made on the server with instagrapi:
