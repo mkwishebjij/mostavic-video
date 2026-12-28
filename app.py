@@ -413,37 +413,59 @@ def xnxx_direct(url, dest):
     return None, "xnxx: mp4 links did not download"
 
 
+def tiktok_canonical(url):
+    """A vt.tiktok.com short link is expanded first: the resolver does better
+    with the canonical /video/<id> address than with the redirect."""
+    if "vt.tiktok.com" not in url and "vm.tiktok.com" not in url:
+        return url
+    try:
+        req = urllib.request.Request(url, headers={"user-agent": BROWSER_UA})
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            final = resp.geturl()
+        return final or url
+    except Exception:  # noqa: BLE001 - a failed expansion just means we use the link as given
+        return url
+
+
 def tiktok_direct(url, dest):
     """TikTok refuses yt-dlp from datacenter addresses, so a public video is
     resolved through the tikwm API and pulled from the CDN link it returns.
-    Returns (path, None) or (None, reason)."""
+    The short link is expanded first and both tikwm hosts are tried, because
+    one host answers where the other refuses. Returns (path, None) or (None, reason)."""
     errors = []
+    target = tiktok_canonical(url)
     play = ""
-    for hd in ("1", "0"):
+    attempts = [("www.tikwm.com", target)]
+    if target != url:
+        attempts.append(("www.tikwm.com", url))
+    attempts.append(("tikwm.com", target))
+    for host, candidate in attempts:
+        if play:
+            break
         try:
-            api = "https://www.tikwm.com/api/?hd=%s&url=%s" % (hd, urllib.parse.quote(url, safe=""))
+            api = "https://%s/api/?hd=1&url=%s" % (host, urllib.parse.quote(candidate, safe=""))
             req = urllib.request.Request(api, headers={
                 "user-agent": BROWSER_UA,
-                "referer": "https://www.tikwm.com/",
+                "referer": "https://%s/" % host,
                 "accept": "application/json",
             })
-            with urllib.request.urlopen(req, timeout=30) as resp:
+            with urllib.request.urlopen(req, timeout=12) as resp:
                 data = json.loads(resp.read().decode("utf-8", "replace"))
             info = data.get("data") or {}
             play = info.get("hdplay") or info.get("play") or ""
             if play:
-                log("tiktok resolved via tikwm hd=%s size=%s" % (hd, info.get("size")))
+                log("tiktok resolved via %s size=%s" % (host, info.get("size")))
                 break
-            errors.append("tikwm hd=%s: %s" % (hd, data.get("msg") or "no play url"))
+            errors.append("%s: %s" % (host, data.get("msg") or "no play url"))
         except Exception as exc:  # noqa: BLE001 - the caller wants the reason
-            errors.append("tikwm hd=%s: %s" % (hd, str(exc)[-120:]))
+            errors.append("%s: %s" % (host, str(exc)[-110:]))
     if not play:
         return None, "; ".join(errors)[-300:]
     try:
         req2 = urllib.request.Request(
             play, headers={"user-agent": BROWSER_UA, "referer": "https://www.tiktok.com/"}
         )
-        with urllib.request.urlopen(req2, timeout=120) as resp, open(dest, "wb") as fh:
+        with urllib.request.urlopen(req2, timeout=90) as resp, open(dest, "wb") as fh:
             shutil.copyfileobj(resp, fh)
         if os.path.getsize(dest) < 10000:
             return None, "downloaded file too small"
@@ -455,11 +477,13 @@ def tiktok_direct(url, dest):
 
 def download(url, tmp):
     """yt-dlp first (cleanest source), the caller falls back to a direct link."""
+    tt_note = ""
     if "tiktok.com" in url or "tiktokv.com" in url:
         tt_src, tt_err = tiktok_direct(url, os.path.join(tmp, "tiktok.mp4"))
         if tt_src:
             return tt_src, None
         log("tiktok direct failed, falling back to yt-dlp: %s" % (tt_err,))
+        tt_note = "tiktok: %s | " % (tt_err,)
     if "pornhub.com" in url:
         src, ph_err = pornhub_direct(url, os.path.join(tmp, "direct.mp4"))
         if src:
@@ -521,7 +545,7 @@ def download(url, tmp):
         # a file over the ceiling is a size verdict, not a download failure
         if re.search(r"larger than max-filesize|max-filesize", err, re.I):
             return None, "file larger than %d MB" % (MAX_BYTES // (1024 * 1024))
-        return None, err[-300:]
+        return None, (tt_note + err[-300:])[:400]
     for name in os.listdir(tmp):
         if name.startswith("video."):
             return os.path.join(tmp, name), None
@@ -698,7 +722,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         parsed = urlparse(self.path)
         if parsed.path == "/health":
-            return self._reply(200, {"ok": True, "ytdlp": bool(shutil.which("yt-dlp")), "ffmpeg": ffmpeg_bin(), "rev": "2026-12-28-tiktok2", "max_seconds": MAX_SECONDS})
+            return self._reply(200, {"ok": True, "ytdlp": bool(shutil.which("yt-dlp")), "ffmpeg": ffmpeg_bin(), "rev": "2026-12-28-tiktok5", "max_seconds": MAX_SECONDS})
         params = parse_qs(parsed.query)
         if parsed.path == "/ig-login":
             # a logged-in Instagram session, made on the server with instagrapi:
