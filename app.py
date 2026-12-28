@@ -414,18 +414,32 @@ def xnxx_direct(url, dest):
 
 
 def tiktok_direct(url, dest):
-    """TikTok answers yt-dlp from datacenter addresses with an error page, so a
-    public video is resolved through the tikwm API and downloaded straight from
-    the CDN link it returns. Returns (path, None) or (None, reason)."""
+    """TikTok refuses yt-dlp from datacenter addresses, so a public video is
+    resolved through the tikwm API and pulled from the CDN link it returns.
+    Returns (path, None) or (None, reason)."""
+    errors = []
+    play = ""
+    for hd in ("1", "0"):
+        try:
+            api = "https://www.tikwm.com/api/?hd=%s&url=%s" % (hd, urllib.parse.quote(url, safe=""))
+            req = urllib.request.Request(api, headers={
+                "user-agent": BROWSER_UA,
+                "referer": "https://www.tikwm.com/",
+                "accept": "application/json",
+            })
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                data = json.loads(resp.read().decode("utf-8", "replace"))
+            info = data.get("data") or {}
+            play = info.get("hdplay") or info.get("play") or ""
+            if play:
+                log("tiktok resolved via tikwm hd=%s size=%s" % (hd, info.get("size")))
+                break
+            errors.append("tikwm hd=%s: %s" % (hd, data.get("msg") or "no play url"))
+        except Exception as exc:  # noqa: BLE001 - the caller wants the reason
+            errors.append("tikwm hd=%s: %s" % (hd, str(exc)[-120:]))
+    if not play:
+        return None, "; ".join(errors)[-300:]
     try:
-        api = "https://www.tikwm.com/api/?hd=1&url=" + urllib.parse.quote(url, safe="")
-        req = urllib.request.Request(api, headers={"user-agent": BROWSER_UA})
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            data = json.loads(resp.read().decode("utf-8", "replace"))
-        info = data.get("data") or {}
-        play = info.get("hdplay") or info.get("play") or ""
-        if not play:
-            return None, str(data.get("msg") or "no play url")
         req2 = urllib.request.Request(
             play, headers={"user-agent": BROWSER_UA, "referer": "https://www.tiktok.com/"}
         )
@@ -435,8 +449,8 @@ def tiktok_direct(url, dest):
             return None, "downloaded file too small"
         log("tiktok direct ok: %s bytes" % os.path.getsize(dest))
         return dest, None
-    except Exception as exc:  # noqa: BLE001 - the caller wants the reason
-        return None, str(exc)[-200:]
+    except Exception as exc:  # noqa: BLE001
+        return None, ("tiktok download: %s" % (str(exc)[-200:],))
 
 
 def download(url, tmp):
@@ -684,7 +698,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         parsed = urlparse(self.path)
         if parsed.path == "/health":
-            return self._reply(200, {"ok": True, "ytdlp": bool(shutil.which("yt-dlp")), "ffmpeg": ffmpeg_bin(), "rev": "2026-12-27-dom", "max_seconds": MAX_SECONDS})
+            return self._reply(200, {"ok": True, "ytdlp": bool(shutil.which("yt-dlp")), "ffmpeg": ffmpeg_bin(), "rev": "2026-12-28-tiktok2", "max_seconds": MAX_SECONDS})
         params = parse_qs(parsed.query)
         if parsed.path == "/ig-login":
             # a logged-in Instagram session, made on the server with instagrapi:
