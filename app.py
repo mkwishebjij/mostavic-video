@@ -413,8 +413,39 @@ def xnxx_direct(url, dest):
     return None, "xnxx: mp4 links did not download"
 
 
+def tiktok_direct(url, dest):
+    """TikTok answers yt-dlp from datacenter addresses with an error page, so a
+    public video is resolved through the tikwm API and downloaded straight from
+    the CDN link it returns. Returns (path, None) or (None, reason)."""
+    try:
+        api = "https://www.tikwm.com/api/?hd=1&url=" + urllib.parse.quote(url, safe="")
+        req = urllib.request.Request(api, headers={"user-agent": BROWSER_UA})
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            data = json.loads(resp.read().decode("utf-8", "replace"))
+        info = data.get("data") or {}
+        play = info.get("hdplay") or info.get("play") or ""
+        if not play:
+            return None, str(data.get("msg") or "no play url")
+        req2 = urllib.request.Request(
+            play, headers={"user-agent": BROWSER_UA, "referer": "https://www.tiktok.com/"}
+        )
+        with urllib.request.urlopen(req2, timeout=120) as resp, open(dest, "wb") as fh:
+            shutil.copyfileobj(resp, fh)
+        if os.path.getsize(dest) < 10000:
+            return None, "downloaded file too small"
+        log("tiktok direct ok: %s bytes" % os.path.getsize(dest))
+        return dest, None
+    except Exception as exc:  # noqa: BLE001 - the caller wants the reason
+        return None, str(exc)[-200:]
+
+
 def download(url, tmp):
     """yt-dlp first (cleanest source), the caller falls back to a direct link."""
+    if "tiktok.com" in url or "tiktokv.com" in url:
+        tt_src, tt_err = tiktok_direct(url, os.path.join(tmp, "tiktok.mp4"))
+        if tt_src:
+            return tt_src, None
+        log("tiktok direct failed, falling back to yt-dlp: %s" % (tt_err,))
     if "pornhub.com" in url:
         src, ph_err = pornhub_direct(url, os.path.join(tmp, "direct.mp4"))
         if src:
