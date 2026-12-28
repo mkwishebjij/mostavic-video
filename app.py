@@ -413,9 +413,6 @@ def xnxx_direct(url, dest):
     return None, "xnxx: mp4 links did not download"
 
 
-TIKTOK_LAST = {"at": None, "url": None, "ok": None, "error": None}
-
-
 def tiktok_direct(url, dest):
     """TikTok refuses yt-dlp from datacenter addresses, so a public video is
     resolved through the tikwm API and pulled from the CDN link it returns.
@@ -441,8 +438,6 @@ def tiktok_direct(url, dest):
         except Exception as exc:  # noqa: BLE001 - the caller wants the reason
             errors.append("tikwm hd=%s: %s" % (hd, str(exc)[-120:]))
     if not play:
-        TIKTOK_LAST.update({"at": time.time(), "url": url[:120], "ok": False,
-                            "error": "; ".join(errors)[-300:]})
         return None, "; ".join(errors)[-300:]
     try:
         req2 = urllib.request.Request(
@@ -453,11 +448,8 @@ def tiktok_direct(url, dest):
         if os.path.getsize(dest) < 10000:
             return None, "downloaded file too small"
         log("tiktok direct ok: %s bytes" % os.path.getsize(dest))
-        TIKTOK_LAST.update({"at": time.time(), "url": url[:120], "ok": True, "error": None})
         return dest, None
     except Exception as exc:  # noqa: BLE001
-        TIKTOK_LAST.update({"at": time.time(), "url": url[:120], "ok": False,
-                            "error": "download: %s" % (str(exc)[-200:],)})
         return None, ("tiktok download: %s" % (str(exc)[-200:],))
 
 
@@ -706,13 +698,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         parsed = urlparse(self.path)
         if parsed.path == "/health":
-            if (params.get("probe") or [""])[0] == "tiktok":
-                pdir = tempfile.mkdtemp(prefix="mostavic-ttp-")
-                psrc, perr = tiktok_direct("https://vt.tiktok.com/ZStYaH8WV/", os.path.join(pdir, "t.mp4"))
-                psize = os.path.getsize(psrc) if psrc else 0
-                shutil.rmtree(pdir, ignore_errors=True)
-                return self._reply(200, {"probe": "tiktok", "ok": bool(psrc), "bytes": psize, "error": perr})
-            return self._reply(200, {"ok": True, "ytdlp": bool(shutil.which("yt-dlp")), "ffmpeg": ffmpeg_bin(), "rev": "2026-12-28-tiktok3", "max_seconds": MAX_SECONDS, "tiktok": TIKTOK_LAST})
+            return self._reply(200, {"ok": True, "ytdlp": bool(shutil.which("yt-dlp")), "ffmpeg": ffmpeg_bin(), "rev": "2026-12-28-tiktok2", "max_seconds": MAX_SECONDS})
         params = parse_qs(parsed.query)
         if parsed.path == "/ig-login":
             # a logged-in Instagram session, made on the server with instagrapi:
